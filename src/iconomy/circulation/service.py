@@ -29,12 +29,9 @@ from iconomy.circulation.schemas import (
 from iconomy.circulation.sentiment import SentimentClassifier
 from iconomy.core.db import Database
 from iconomy.core.errors import ConflictError, NotFoundError, ValidationError
+from iconomy.core.units import WEI_PER_TOKEN, to_tokens
 from iconomy.indexer.models import OnchainIntent, OnchainIntentKind, OnchainIntentStatus
 from iconomy.peacecoin.adapter import PeaceCoinAdapter
-
-# UAIFAIToken has 18 decimals (ERC20 default). Users send whole-UAIFAI
-# amounts; convert here for the chain payload.
-WEI_PER_TOKEN = 10**18
 
 
 class CirculationService:
@@ -85,6 +82,7 @@ class CirculationService:
                         "sentiment": int(sentiment),
                         "sender_user_id": str(sender.id),
                         "recipient_user_id": str(recipient.id),
+                        **({"course_id": request.course_id} if request.course_id else {}),
                     },
                 )
             )
@@ -140,29 +138,24 @@ class CirculationService:
             return [_to_transaction(row, user) for row in rows]
 
 
-def _wei_to_tokens(amount_wei: int) -> int:
-    """Chain stores wei-like integers; the UI wants whole UAIFAI."""
-    return amount_wei // WEI_PER_TOKEN
-
-
 def _to_entry(row: EnrichedCirculationEvent) -> CirculationEntryResponse:
     event = row.event
     return CirculationEntryResponse(
         id=event.id,
         sender_name=row.sender_name,
         recipient_name=row.recipient_name,
-        amount=_wei_to_tokens(event.amount),
+        amount=to_tokens(event.amount),
         message=event.message,
         occurred_at=event.occurred_at,
         sentiment=Sentiment(event.sentiment),
-        course_title=None,  # populated in Fase C once courses enrich events
+        course_title=row.course_title,
     )
 
 
 def _to_transaction(row: EnrichedCirculationEvent, viewer: User) -> TransactionResponse:
     """Classify from the viewer's perspective — sent vs received."""
     event = row.event
-    amount_tokens = _wei_to_tokens(event.amount)
+    amount_tokens = to_tokens(event.amount)
     if event.sender_user_id == viewer.id:
         kind = TransactionKind.SENT
         description = f"Enviou {amount_tokens} UAIFAI para {row.recipient_name}"

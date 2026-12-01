@@ -45,8 +45,8 @@ def _indexer(database: Database, head: int) -> ChainIndexer:
     indexer._w3 = cast("object", fake)  # type: ignore[assignment]
 
     # No logs for the mocked branch — the tick exits after advancing the cursor.
-    async def _no_logs(*a: object, **kw: object) -> tuple[list, list]:  # type: ignore[type-arg]
-        return [], []
+    async def _no_logs(*a: object, **kw: object) -> tuple[list, list, list, list, list]:  # type: ignore[type-arg]
+        return [], [], [], [], []
 
     indexer._fetch_logs = _no_logs  # type: ignore[assignment,method-assign]
     return indexer
@@ -301,7 +301,7 @@ def test_tick_keeps_cursor_when_fetch_fails(database: Database) -> None:
     _seed_cursor(database, 100)
     indexer = _indexer(database, 200)
 
-    async def _boom(*a: object, **kw: object) -> tuple[list, list]:  # type: ignore[type-arg]
+    async def _boom(*a: object, **kw: object) -> tuple[list, list, list, list, list]:  # type: ignore[type-arg]
         raise RuntimeError("rpc exploded")
 
     indexer._fetch_logs = _boom  # type: ignore[assignment,method-assign]

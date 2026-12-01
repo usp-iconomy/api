@@ -35,6 +35,10 @@ class SendRequest(Schema):
     to_member_id: uuid.UUID
     amount: int = Field(gt=0, description="Whole UAIFAI tokens, not wei-like units.")
     message: str
+    # Optional: when the front-end sends from inside a course page it passes
+    # the course's UUID so the indexer can populate course_id on the event,
+    # making courseTitle appear in the feed (C6.4).
+    course_id: str | None = None
 
     @field_validator("message")
     @classmethod

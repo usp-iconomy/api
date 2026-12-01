@@ -2,12 +2,36 @@
 
 import secrets
 from collections import defaultdict
+from dataclasses import dataclass, field
 
 from iconomy.peacecoin.signer import SignerService
 
 # Default decay rate for Fake runs (10%, matches contract default).
 DEFAULT_DECAY_BPS = 1000
 BPS_DENOMINATOR = 10_000
+
+
+@dataclass
+class _FakeCode:
+    """Mirrors UAIFAIToken's DistributionCode struct."""
+
+    code_hash: str
+    tokens_per_redeem: int
+    max_redeems: int
+    valid_from: int
+    valid_until: int
+    course_id: str
+    redeem_count: int = 0
+    redeemed_by: set[str] = field(default_factory=set)
+
+
+@dataclass(frozen=True)
+class _FakeSbt:
+    sbt_id: int
+    holder: str
+    course_id: str
+    metadata: str
+    has_gps: bool
 
 
 class FakePeaceCoin:
@@ -20,6 +44,10 @@ class FakePeaceCoin:
     def __init__(self, signer: SignerService | None = None) -> None:
         self._balances: dict[str, int] = defaultdict(int)
         self._signer = signer
+        self._codes: dict[int, _FakeCode] = {}
+        self._next_code_id = 0
+        self._sbts: list[_FakeSbt] = []
+        self._next_sbt_id = 0
 
     async def create_wallet(self) -> str:
         if self._signer is not None:
@@ -68,6 +96,81 @@ class FakePeaceCoin:
             self._balances[key] = after
         return "0x" + secrets.token_hex(32)
 
+    async def create_distribution_code(
+        self,
+        code_hash: str,
+        tokens_per_redeem: int,
+        max_redeems: int,
+        valid_from: int,
+        valid_until: int,
+        course_id: str,
+    ) -> str:
+        self._next_code_id += 1
+        self._codes[self._next_code_id] = _FakeCode(
+            code_hash=code_hash,
+            tokens_per_redeem=tokens_per_redeem,
+            max_redeems=max_redeems,
+            valid_from=valid_from,
+            valid_until=valid_until,
+            course_id=course_id,
+        )
+        return "0x" + secrets.token_hex(32)
+
+    async def redeem_distribution_code(
+        self,
+        code_id: int,
+        plain_code: str,
+        redeemer_address: str,
+    ) -> str:
+        """Mirrors the contract's checks, including the one-redeem-per-address
+        rule that `hasRedeemed[codeId][msg.sender]` enforces on-chain."""
+        code = self._codes.get(code_id)
+        if code is None:
+            raise ValueError("invalid code")
+        if code.max_redeems > 0 and code.redeem_count >= code.max_redeems:
+            raise ValueError("code exhausted")
+        redeemer = redeemer_address.lower()
+        if redeemer in code.redeemed_by:
+            raise ValueError("code exhausted")
+
+        code.redeem_count += 1
+        code.redeemed_by.add(redeemer)
+        self._balances[redeemer] += code.tokens_per_redeem
+        return "0x" + secrets.token_hex(32)
+
+    async def issue_sbt(
+        self,
+        to_address: str,
+        course_id: str,
+        metadata: str,
+        has_gps: bool,
+    ) -> str:
+        self._next_sbt_id += 1
+        self._sbts.append(
+            _FakeSbt(
+                sbt_id=self._next_sbt_id,
+                holder=to_address.lower(),
+                course_id=course_id,
+                metadata=metadata,
+                has_gps=has_gps,
+            )
+        )
+        return "0x" + secrets.token_hex(32)
+
+    async def has_sbt_for_course(self, holder_address: str, course_id: str) -> bool:
+        holder = holder_address.lower()
+        return any(s.holder == holder and s.course_id == course_id for s in self._sbts)
+
     # Test helper, not part of the Protocol.
     def credit(self, address: str, amount: int) -> None:
         self._balances[address.lower()] += amount
+
+    # Test helpers, not part of the Protocol.
+    def code_id_for_course(self, course_id: str) -> int | None:
+        for code_id, code in self._codes.items():
+            if code.course_id == course_id:
+                return code_id
+        return None
+
+    def sbt_count(self) -> int:
+        return len(self._sbts)

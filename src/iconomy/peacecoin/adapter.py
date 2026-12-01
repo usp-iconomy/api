@@ -37,5 +37,47 @@ class PeaceCoinAdapter(Protocol):
         ...
 
     async def apply_decay_batch(self, wallets: list[str]) -> str:
-        """Submit `applyDecayBatch(wallets)` as owner. Returns the tx hash."""
+        """Submit `applyDecayBatch(wallets)`. Returns the tx hash."""
+        ...
+
+    async def create_distribution_code(
+        self,
+        code_hash: str,
+        tokens_per_redeem: int,
+        max_redeems: int,
+        valid_from: int,
+        valid_until: int,
+        course_id: str,
+    ) -> str:
+        """Submit `createDistributionCode(...)`. Owner-only on-chain, so this
+        needs the contract owner key, not the relayer. Returns the tx hash.
+        """
+        ...
+
+    async def redeem_distribution_code(
+        self,
+        code_id: int,
+        plain_code: str,
+        redeemer_address: str,
+    ) -> str:
+        """Submit `redeemDistributionCode(codeId, plainCode)` **as the
+        redeemer**: the contract mints to `msg.sender`, so a relayer signing
+        this would credit itself. Returns the tx hash.
+        """
+        ...
+
+    async def issue_sbt(
+        self,
+        to_address: str,
+        course_id: str,
+        metadata: str,
+        has_gps: bool,
+    ) -> str:
+        """Submit `issueSBT(...)` on the SBT registry. Owner-only on-chain.
+        Returns the tx hash.
+        """
+        ...
+
+    async def has_sbt_for_course(self, holder_address: str, course_id: str) -> bool:
+        """Read `hasSBTForCourse` — a view call, so no gas and no signature."""
         ...
