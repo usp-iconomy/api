@@ -2,6 +2,7 @@ from typing import Any
 
 import falcon
 import falcon.asgi
+from pydantic.alias_generators import to_camel
 
 from iconomy.core.logging import get_logger
 
@@ -69,7 +70,9 @@ async def handle_app_error(
         "status": int(ex.status[:3]),
         "detail": ex.detail,
         "code": ex.code,
-        **({"context": ex.context} if ex.context else {}),
+        # camelCase like every other payload: the UI reads these to build its
+        # own message, so the context must not be the one snake_case exception.
+        **({"context": {to_camel(k): v for k, v in ex.context.items()}} if ex.context else {}),
     }
 
 

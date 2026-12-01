@@ -1,10 +1,14 @@
 """Chain indexer — materialises on-chain state into Postgres read-models.
 
-Fase B scope:
+Fase B:
   - `TokensSentWithMessage` → row in `circulation_events` + intent reconciliation
-  - `DecayApplied` → log only (balance cache lands with Fase D)
+  - `DecayApplied` → log only
 
-Fase C/D will add `SBTIssued` and `DistributionCodeRedeemed` on top.
+Fase C (this file):
+  - `SBTIssued` → row in `soul_tokens` + mark enrollment COMPLETED
+  - `DistributionCodeCreated` → update `distribution_codes` (pending → active)
+  - `DistributionCodeRedeemed` → increment `distribution_codes.redemptions_used`
+  - `circulation_events.course_id` enrichment via intent payload (C6.4)
 """
 
 from __future__ import annotations
@@ -14,21 +18,28 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import String as SAString
+from sqlalchemy import cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from web3 import AsyncHTTPProvider, AsyncWeb3
 
 from iconomy.accounts.models import User
+from iconomy.achievements.models import SoulToken
+from iconomy.achievements.repository import SoulTokenRepository
 from iconomy.circulation.models import CirculationEvent
 from iconomy.core.db import Database
 from iconomy.core.hexutil import to_hex_string
 from iconomy.core.logging import get_logger
+from iconomy.courses.models import Course
+from iconomy.distribution_codes.models import DistributionCodeStatus
+from iconomy.distribution_codes.repository import DistributionCodeRepository
+from iconomy.enrollments.models import Enrollment, EnrollmentStatus
 from iconomy.indexer.models import (
     IndexerCursor,
     OnchainIntent,
     OnchainIntentStatus,
 )
-from iconomy.peacecoin.chain import TOKEN_ABI
+from iconomy.peacecoin.chain import SBT_REGISTRY_ABI, TOKEN_ABI
 
 logger = get_logger(__name__)
 
@@ -73,9 +84,40 @@ class DecayEventData:
     after: int
 
 
+@dataclass(frozen=True)
+class SbtIssuedEventData:
+    tx_hash: str
+    block_number: int
+    log_index: int
+    occurred_at: datetime
+    to_address: str
+    sbt_id: int
+    course_id: str
+    has_gps: bool
+
+
+@dataclass(frozen=True)
+class DistributionCodeCreatedEventData:
+    tx_hash: str
+    block_number: int
+    log_index: int
+    code_id: int
+    tokens_per_redeem: int
+    valid_until: int  # unix timestamp
+
+
+@dataclass(frozen=True)
+class DistributionCodeRedeemedEventData:
+    tx_hash: str
+    block_number: int
+    log_index: int
+    code_id: int
+    redeemer: str
+    tokens: int
+
+
 class ChainIndexer:
-    """Reads logs from one UAIFAIToken address. Extra read-only cursors can
-    be tracked for addresses we do not consume yet (SBT registry on Fase B)."""
+    """Reads logs from UAIFAIToken and UAIFAISBTRegistry."""
 
     def __init__(
         self,
@@ -83,13 +125,20 @@ class ChainIndexer:
         *,
         rpc_url: str,
         token_address: str,
-        extra_cursors: list[str] | None = None,
+        sbt_registry_address: str | None = None,
     ) -> None:
         self._database = database
         self._w3 = AsyncWeb3(AsyncHTTPProvider(rpc_url, request_kwargs={"timeout": 10.0}))
         self._token_address = AsyncWeb3.to_checksum_address(token_address)
-        self._extra_cursors = [AsyncWeb3.to_checksum_address(a) for a in (extra_cursors or [])]
-        self._contract = self._w3.eth.contract(address=self._token_address, abi=TOKEN_ABI)
+        self._sbt_registry_address = (
+            AsyncWeb3.to_checksum_address(sbt_registry_address) if sbt_registry_address else None
+        )
+        self._token_contract = self._w3.eth.contract(address=self._token_address, abi=TOKEN_ABI)
+        self._sbt_contract = (
+            self._w3.eth.contract(address=self._sbt_registry_address, abi=SBT_REGISTRY_ABI)
+            if self._sbt_registry_address
+            else None
+        )
 
     async def tick(self) -> int:
         """Returns the number of events materialised this tick."""
@@ -101,8 +150,11 @@ class ChainIndexer:
         safe = max(latest - CONFIRMATIONS, 0)
 
         async with self._database.session() as session:
-            # Initialise cursors we have not seen before.
-            for addr in [self._token_address, *self._extra_cursors]:
+            # Initialise cursors for both contracts.
+            all_addresses = [self._token_address]
+            if self._sbt_registry_address:
+                all_addresses.append(self._sbt_registry_address)
+            for addr in all_addresses:
                 await self._ensure_cursor(session, addr, safe)
 
             cursor = await self._get_cursor(session, self._token_address)
@@ -124,10 +176,14 @@ class ChainIndexer:
             to_block = min(safe, from_block + MAX_BLOCKS_PER_TICK - 1)
 
             try:
-                sent_events, decay_events = await self._fetch_logs(from_block, to_block)
+                (
+                    sent_events,
+                    decay_events,
+                    code_created_events,
+                    code_redeemed_events,
+                    sbt_issued_events,
+                ) = await self._fetch_logs(from_block, to_block)
             except Exception as exc:
-                # Transient RPC failure: leave the cursor alone and retry on the
-                # next tick rather than skipping the range.
                 logger.warning(
                     "indexer_fetch_failed",
                     from_block=from_block,
@@ -147,24 +203,48 @@ class ChainIndexer:
                     after=decay.after,
                     tx_hash=decay.tx_hash,
                 )
+            for created in code_created_events:
+                await self._apply_distribution_code_created(session, created)
+            for redeemed in code_redeemed_events:
+                await self._apply_distribution_code_redeemed(session, redeemed)
+            for sbt in sbt_issued_events:
+                applied += await self._apply_sbt_issued(session, sbt)
 
             cursor.last_block = to_block
-            # Advance the extra cursors too — we are not consuming them yet
-            # but we do not want them to lag the main one forever.
-            for addr in self._extra_cursors:
-                extra = await self._get_cursor(session, addr)
-                if to_block > extra.last_block:
-                    extra.last_block = to_block
+            # Keep the SBT registry cursor in sync.
+            if self._sbt_registry_address:
+                sbt_cursor = await self._get_cursor(session, self._sbt_registry_address)
+                if to_block > sbt_cursor.last_block:
+                    sbt_cursor.last_block = to_block
             return applied
 
     async def _fetch_logs(
         self, from_block: int, to_block: int
-    ) -> tuple[list[SentEventData], list[DecayEventData]]:
-        sent_raw = await self._contract.events.TokensSentWithMessage.get_logs(
+    ) -> tuple[
+        list[SentEventData],
+        list[DecayEventData],
+        list[DistributionCodeCreatedEventData],
+        list[DistributionCodeRedeemedEventData],
+        list[SbtIssuedEventData],
+    ]:
+        sent_raw = await self._token_contract.events.TokensSentWithMessage.get_logs(
             from_block=from_block, to_block=to_block
         )
-        decay_raw = await self._contract.events.DecayApplied.get_logs(
+        decay_raw = await self._token_contract.events.DecayApplied.get_logs(
             from_block=from_block, to_block=to_block
+        )
+        code_created_raw = await self._token_contract.events.DistributionCodeCreated.get_logs(
+            from_block=from_block, to_block=to_block
+        )
+        code_redeemed_raw = await self._token_contract.events.DistributionCodeRedeemed.get_logs(
+            from_block=from_block, to_block=to_block
+        )
+        sbt_raw = (
+            await self._sbt_contract.events.SBTIssued.get_logs(
+                from_block=from_block, to_block=to_block
+            )
+            if self._sbt_contract
+            else []
         )
 
         # Cache block timestamps so a batch with many events in the same block
@@ -203,10 +283,44 @@ class ChainIndexer:
             )
             for raw in decay_raw
         ]
-        return sent, decay
+        code_created = [
+            DistributionCodeCreatedEventData(
+                tx_hash=to_hex_string(raw["transactionHash"]),
+                block_number=int(raw["blockNumber"]),
+                log_index=int(raw["logIndex"]),
+                code_id=int(raw["args"]["codeId"]),
+                tokens_per_redeem=int(raw["args"]["tokensPerRedeem"]),
+                valid_until=int(raw["args"]["validUntil"]),
+            )
+            for raw in code_created_raw
+        ]
+        code_redeemed = [
+            DistributionCodeRedeemedEventData(
+                tx_hash=to_hex_string(raw["transactionHash"]),
+                block_number=int(raw["blockNumber"]),
+                log_index=int(raw["logIndex"]),
+                code_id=int(raw["args"]["codeId"]),
+                redeemer=raw["args"]["redeemer"],
+                tokens=int(raw["args"]["tokens"]),
+            )
+            for raw in code_redeemed_raw
+        ]
+        sbt_issued = [
+            SbtIssuedEventData(
+                tx_hash=to_hex_string(raw["transactionHash"]),
+                block_number=int(raw["blockNumber"]),
+                log_index=int(raw["logIndex"]),
+                occurred_at=await ts_for(int(raw["blockNumber"])),
+                to_address=raw["args"]["to"],
+                sbt_id=int(raw["args"]["sbtId"]),
+                course_id=raw["args"]["courseId"],
+                has_gps=bool(raw["args"]["hasGPS"]),
+            )
+            for raw in sbt_raw
+        ]
+        return sent, decay, code_created, code_redeemed, sbt_issued
 
-    # The two apply_* methods are also the test seams: inject a prepared
-    # SentEventData / DecayEventData and assert the DB side-effects.
+    # ── TokensSentWithMessage ──────────────────────────────────────────────
 
     async def _apply_sent(self, session: AsyncSession, event: SentEventData) -> int:
         """Insert the row and confirm any matching outbox intent. Returns 1 on
@@ -222,6 +336,7 @@ class ChainIndexer:
 
         sender_user_id = await _resolve_user_id(session, event.from_address)
         recipient_user_id = await _resolve_user_id(session, event.to_address)
+        course_id = await _course_id_from_intent(session, event.tx_hash)
 
         session.add(
             CirculationEvent(
@@ -237,10 +352,116 @@ class ChainIndexer:
                 message=event.message,
                 sentiment=event.sentiment,
                 occurred_at=event.occurred_at,
+                course_id=course_id,
             )
         )
         await _reconcile_intent(session, event.tx_hash)
         return 1
+
+    # ── SBTIssued ─────────────────────────────────────────────────────────
+
+    async def _apply_sbt_issued(self, session: AsyncSession, event: SbtIssuedEventData) -> int:
+        """Materialise a SBTIssued event and mark the matching enrollment COMPLETED."""
+        repo = SoulTokenRepository(session)
+        if await repo.get_by_sbt_id(event.sbt_id) is not None:
+            return 0
+
+        holder_user_id = await _resolve_user_id(session, event.to_address)
+        course_title = await _resolve_course_title(session, event.course_id)
+
+        await repo.add(
+            SoulToken(
+                sbt_id=event.sbt_id,
+                holder_address=event.to_address,
+                holder_user_id=holder_user_id,
+                course_id=event.course_id,
+                course_title=course_title,
+                token_metadata="{}",
+                has_gps=event.has_gps,
+                issued_at=event.occurred_at,
+            )
+        )
+
+        if holder_user_id is not None:
+            await _complete_enrollment(session, holder_user_id, event.course_id)
+
+        await _reconcile_intent(session, event.tx_hash)
+        logger.info(
+            "sbt_issued_indexed",
+            sbt_id=event.sbt_id,
+            to=event.to_address,
+            course_id=event.course_id,
+        )
+        return 1
+
+    # ── DistributionCodeCreated ────────────────────────────────────────────
+
+    async def _apply_distribution_code_created(
+        self, session: AsyncSession, event: DistributionCodeCreatedEventData
+    ) -> None:
+        """Activate the pending distribution code row."""
+        codes = DistributionCodeRepository(session)
+        # The intent payload carries the course_id; we find the code by matching
+        # the pending one for the course whose intent was just confirmed.
+        intent = await _get_submitted_intent_by_tx(session, event.tx_hash)
+        if intent is None:
+            logger.warning(
+                "distribution_code_created_no_intent",
+                code_id=event.code_id,
+                tx_hash=event.tx_hash,
+            )
+            return
+
+        course_id: str | None = intent.payload.get("course_id")
+        if not course_id:
+            return
+
+        code = await codes.pending_for_course(course_id)
+        if code is None:
+            logger.warning(
+                "distribution_code_created_no_pending_row",
+                code_id=event.code_id,
+                course_id=course_id,
+            )
+            return
+
+        code.onchain_code_id = event.code_id
+        code.status = DistributionCodeStatus.ACTIVE
+        await _reconcile_intent(session, event.tx_hash)
+        logger.info(
+            "distribution_code_activated",
+            code_id=event.code_id,
+            course_id=course_id,
+        )
+
+    # ── DistributionCodeRedeemed ───────────────────────────────────────────
+
+    async def _apply_distribution_code_redeemed(
+        self, session: AsyncSession, event: DistributionCodeRedeemedEventData
+    ) -> None:
+        """Increment the redemption counter, possibly marking the code exhausted."""
+        codes = DistributionCodeRepository(session)
+        code = await codes.get_by_onchain_id(event.code_id)
+        if code is None:
+            logger.warning(
+                "distribution_code_redeemed_unknown_code",
+                code_id=event.code_id,
+            )
+            return
+
+        code.redemptions_used = (code.redemptions_used or 0) + 1
+        if code.max_redeems > 0 and code.redemptions_used >= code.max_redeems:
+            code.status = DistributionCodeStatus.EXHAUSTED
+
+        await _reconcile_intent_for_redemption(session, event.tx_hash, event.redeemer)
+        logger.info(
+            "distribution_code_redeemed_indexed",
+            code_id=event.code_id,
+            redeemer=event.redeemer,
+            redemptions_used=code.redemptions_used,
+        )
+
+    # ── Cursor helpers ─────────────────────────────────────────────────────
 
     async def _ensure_cursor(self, session: AsyncSession, contract: str, safe: int) -> None:
         row = await self._get_cursor_or_none(session, contract)
@@ -262,6 +483,9 @@ class ChainIndexer:
         ).scalar_one_or_none()
 
 
+# ── Module-level helpers ───────────────────────────────────────────────────
+
+
 async def _resolve_user_id(session: AsyncSession, address: str) -> uuid.UUID | None:
     """Case-insensitive lookup — EIP-55 vs lowercase hex differ."""
     return (
@@ -271,12 +495,50 @@ async def _resolve_user_id(session: AsyncSession, address: str) -> uuid.UUID | N
     ).scalar_one_or_none()
 
 
-async def _reconcile_intent(session: AsyncSession, tx_hash: str) -> None:
-    """Mark the matching submitted intent as CONFIRMED, if any.
+async def _resolve_course_title(session: AsyncSession, course_id: str) -> str | None:
+    """Look up title from the platform's courses table (may be None for external courses)."""
+    return (
+        await session.execute(select(Course.title).where(cast(Course.id, SAString) == course_id))
+    ).scalar_one_or_none()
 
-    The outbox stores tx_hash exactly as the adapter returned it; EIP-55
-    casing is not guaranteed, so compare case-insensitively.
+
+async def _complete_enrollment(session: AsyncSession, user_id: uuid.UUID, course_id: str) -> None:
+    """Mark the first active enrollment for this (user, course) pair as COMPLETING.
+    The completion cron (C7) will verify criteria and issue the SBT; here we just
+    record that the event happened so the cron knows to pick it up.
     """
+    await session.execute(
+        update(Enrollment)
+        .where(
+            Enrollment.user_id == user_id,
+            cast(Enrollment.course_id, SAString) == course_id,
+            Enrollment.status == EnrollmentStatus.ACTIVE,
+        )
+        .values(status=EnrollmentStatus.COMPLETING)
+    )
+
+
+async def _course_id_from_intent(session: AsyncSession, tx_hash: str) -> str | None:
+    """Find a submitted intent whose tx_hash matches; return its course_id if any."""
+    intent = await _get_submitted_intent_by_tx(session, tx_hash)
+    if intent is None:
+        return None
+    return intent.payload.get("course_id")
+
+
+async def _get_submitted_intent_by_tx(session: AsyncSession, tx_hash: str) -> OnchainIntent | None:
+    return (
+        await session.execute(
+            select(OnchainIntent).where(
+                func.lower(OnchainIntent.tx_hash) == tx_hash.lower(),
+                OnchainIntent.status == OnchainIntentStatus.SUBMITTED,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def _reconcile_intent(session: AsyncSession, tx_hash: str) -> None:
+    """Mark the matching submitted intent as CONFIRMED, if any."""
     await session.execute(
         update(OnchainIntent)
         .where(
@@ -287,9 +549,28 @@ async def _reconcile_intent(session: AsyncSession, tx_hash: str) -> None:
     )
 
 
+async def _reconcile_intent_for_redemption(
+    session: AsyncSession, tx_hash: str, redeemer: str
+) -> None:
+    """Confirm a REDEEM_DISTRIBUTION_CODE intent by tx_hash.
+
+    The same code can be redeemed by many people; each redemption has its own
+    intent keyed by (redeemer address), so we narrow by tx_hash which is unique.
+    """
+    await _reconcile_intent(session, tx_hash)
+
+
 # Explicit re-export so worker.py's `from iconomy.indexer.service import ChainIndexer`
 # still works unchanged.
-__all__ = ["CONFIRMATIONS", "ChainIndexer", "DecayEventData", "SentEventData"]
+__all__ = [
+    "CONFIRMATIONS",
+    "ChainIndexer",
+    "DecayEventData",
+    "DistributionCodeCreatedEventData",
+    "DistributionCodeRedeemedEventData",
+    "SbtIssuedEventData",
+    "SentEventData",
+]
 
 
 # `Any` is referenced in type hints via dataclass fields read from web3 logs;

@@ -3,12 +3,9 @@ from iconomy.circulation.repository import CirculationRepository
 from iconomy.core.db import Database
 from iconomy.core.errors import AppError
 from iconomy.core.security.tokens import Identity
+from iconomy.core.units import to_tokens
 from iconomy.peacecoin.adapter import PeaceCoinAdapter
 from iconomy.wallet.schemas import ReputationStars, WalletSummary
-
-# One UAIFAI = 10^18 wei-like units (contract has 18 decimals).
-TOKEN_DECIMALS = 18
-WEI_PER_TOKEN = 10**TOKEN_DECIMALS
 
 
 class WalletUnavailableError(AppError):
@@ -36,7 +33,7 @@ class WalletService:
             raise WalletUnavailableError("Your wallet is being provisioned. Try again in a moment.")
 
         balance_wei = await self._peacecoin.get_balance(user.wallet_address)
-        tokens_whole = balance_wei // WEI_PER_TOKEN
+        tokens_whole = to_tokens(balance_wei)
 
         # 30-day sliding circulation (RN-03) from the read-model the indexer
         # materialises. Values are wei-like; convert to whole UAIFAI for the
@@ -45,7 +42,7 @@ class WalletService:
             circulated_wei = await CirculationRepository(session).circulation_30d(
                 user.wallet_address
             )
-        circulated_tokens = circulated_wei // WEI_PER_TOKEN
+        circulated_tokens = to_tokens(circulated_wei)
 
         stars, label = _reputation_stub(tokens_whole)
         return WalletSummary(

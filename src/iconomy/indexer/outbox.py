@@ -78,14 +78,36 @@ class OutboxProcessor:
         )
 
     async def _dispatch(self, intent: OnchainIntent) -> str:
-        """Map intent kind → adapter call. Expands with Fase C/D intents."""
+        """Map intent kind → adapter call."""
+        p = intent.payload
         if intent.kind == OnchainIntentKind.SEND_WITH_MESSAGE:
-            p = intent.payload
             return await self._peacecoin.send_with_message(
                 p["from"],
                 p["to"],
                 int(p["amount_wei"]),
                 p["message"],
                 int(p["sentiment"]),
+            )
+        if intent.kind == OnchainIntentKind.CREATE_DISTRIBUTION_CODE:
+            return await self._peacecoin.create_distribution_code(
+                course_id=p["course_id"],
+                code_hash=p["code_hash"],
+                tokens_per_redeem=int(p["tokens_per_redeem"]),
+                max_redeems=int(p["max_redeems"]),
+                valid_from=int(p["valid_from"]),
+                valid_until=int(p["valid_until"]),
+            )
+        if intent.kind == OnchainIntentKind.REDEEM_DISTRIBUTION_CODE:
+            return await self._peacecoin.redeem_distribution_code(
+                code_id=int(p["code_id"]),
+                plain_code=p["plain_code"],
+                redeemer_address=p["redeemer"],
+            )
+        if intent.kind == OnchainIntentKind.ISSUE_SBT:
+            return await self._peacecoin.issue_sbt(
+                to_address=p["to"],
+                course_id=p["course_id"],
+                metadata=p.get("metadata", "{}"),
+                has_gps=bool(p.get("has_gps", False)),
             )
         raise PermanentIntentError(f"unsupported intent kind: {intent.kind.value}")

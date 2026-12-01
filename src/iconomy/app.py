@@ -12,6 +12,7 @@ from iconomy.accounts.resources import (
     MemberLookupResource,
 )
 from iconomy.accounts.service import AccountService
+from iconomy.achievements.resources import AchievementsResource
 from iconomy.api.health import LivenessResource, ReadinessResource
 from iconomy.circulation.resources import (
     CirculationFeedResource,
@@ -36,6 +37,16 @@ from iconomy.core.middleware.lifespan import LifespanMiddleware
 from iconomy.core.middleware.request_context import RequestContextMiddleware
 from iconomy.core.security.jwks import KeySource, RemoteKeySource
 from iconomy.core.security.tokens import TokenVerifier
+from iconomy.courses.resources import (
+    CourseReviewResource,
+    CoursesResource,
+    CourseSubmissionsResource,
+    CourseSubmitResource,
+    MyCoursesResource,
+)
+from iconomy.courses.service import CourseService
+from iconomy.enrollments.resources import EnrollResource
+from iconomy.enrollments.service import EnrollmentService
 from iconomy.peacecoin import PeaceCoinAdapter, SignerService, build_adapter, build_signer
 from iconomy.wallet.resources import CurrentWalletResource
 from iconomy.wallet.service import WalletService
@@ -91,6 +102,8 @@ def create_app(
     )
     wallet = WalletService(database, accounts, peacecoin)
     circulation = CirculationService(database, peacecoin, KeywordSentimentClassifier())
+    courses = CourseService(database, settings)
+    enrollments = EnrollmentService(database, peacecoin)
 
     app = falcon.asgi.App(
         middleware=[
@@ -119,5 +132,12 @@ def create_app(
     app.add_route("/circulation/transactions", TransactionsResource(circulation, accounts))
     app.add_route("/circulation/send", SendResource(circulation, accounts))
     app.add_route("/circulation/intents/{intent_id}", IntentStatusResource(circulation, accounts))
+    app.add_route("/courses", CoursesResource(courses, accounts))
+    app.add_route("/courses/mine", MyCoursesResource(courses, accounts))
+    app.add_route("/courses/submissions", CourseSubmissionsResource(courses, accounts))
+    app.add_route("/courses/{course_id}/submit", CourseSubmitResource(courses, accounts))
+    app.add_route("/courses/{course_id}/review", CourseReviewResource(courses, accounts))
+    app.add_route("/courses/{course_id}/enroll", EnrollResource(enrollments, accounts))
+    app.add_route("/achievements", AchievementsResource(database, accounts))
 
     return app

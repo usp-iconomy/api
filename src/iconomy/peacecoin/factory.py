@@ -1,5 +1,7 @@
 """Build the right PeaceCoin adapter and signer for a Settings instance."""
 
+from pydantic import SecretStr
+
 from iconomy.config import Settings
 from iconomy.core.db import Database
 from iconomy.core.logging import get_logger
@@ -17,13 +19,18 @@ logger = get_logger(__name__)
 
 
 def build_signer(settings: Settings, database: Database | None = None) -> SignerService:
-    key = settings.peacecoin_relayer_private_key
-    raw: bytes | None = None
-    if key is not None:
-        value = key.get_secret_value().strip()
-        if value:
-            raw = bytes.fromhex(value.removeprefix("0x"))
-    return SignerService(_build_key_store(settings, database), relayer_private_key=raw)
+    return SignerService(
+        _build_key_store(settings, database),
+        relayer_private_key=_private_key(settings.peacecoin_relayer_private_key),
+        owner_private_key=_private_key(settings.peacecoin_owner_private_key),
+    )
+
+
+def _private_key(secret: SecretStr | None) -> bytes | None:
+    if secret is None:
+        return None
+    value = secret.get_secret_value().strip()
+    return bytes.fromhex(value.removeprefix("0x")) if value else None
 
 
 def _build_key_store(settings: Settings, database: Database | None) -> KeyStore:
@@ -53,6 +60,7 @@ def build_adapter(settings: Settings, signer: SignerService) -> PeaceCoinAdapter
             rpc_url=str(settings.peacecoin_rpc_url),
             token_address=settings.peacecoin_token_address,
             signer=signer,
+            sbt_registry_address=settings.peacecoin_sbt_registry_address,
         )
     # "http" (Peace Coin Explorer) stays open — see IMPLEMENTATION.md §11.
     raise RuntimeError(f"PeaceCoin adapter {choice!r} is not implemented yet.")

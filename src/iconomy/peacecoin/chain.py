@@ -8,6 +8,7 @@ import asyncio
 from typing import Any
 
 from eth_typing import ChecksumAddress
+from hexbytes import HexBytes
 from web3 import AsyncHTTPProvider, AsyncWeb3
 from web3.contract import AsyncContract
 from web3.types import TxParams, Wei
@@ -83,6 +84,50 @@ TOKEN_ABI: list[dict[str, Any]] = [
         ],
     },
     {
+        "type": "function",
+        "name": "createDistributionCode",
+        "stateMutability": "nonpayable",
+        "inputs": [
+            {"name": "codeHash", "type": "bytes32"},
+            {"name": "tokensPerRedeem", "type": "uint256"},
+            {"name": "maxRedeems", "type": "uint256"},
+            {"name": "validFrom", "type": "uint256"},
+            {"name": "validUntil", "type": "uint256"},
+            {"name": "courseId", "type": "string"},
+        ],
+        "outputs": [{"name": "codeId", "type": "uint256"}],
+    },
+    {
+        "type": "function",
+        "name": "redeemDistributionCode",
+        "stateMutability": "nonpayable",
+        "inputs": [
+            {"name": "codeId", "type": "uint256"},
+            {"name": "plainCode", "type": "string"},
+        ],
+        "outputs": [],
+    },
+    {
+        "type": "event",
+        "name": "DistributionCodeCreated",
+        "anonymous": False,
+        "inputs": [
+            {"indexed": True, "name": "codeId", "type": "uint256"},
+            {"indexed": False, "name": "tokensPerRedeem", "type": "uint256"},
+            {"indexed": False, "name": "validUntil", "type": "uint256"},
+        ],
+    },
+    {
+        "type": "event",
+        "name": "DistributionCodeRedeemed",
+        "anonymous": False,
+        "inputs": [
+            {"indexed": True, "name": "codeId", "type": "uint256"},
+            {"indexed": True, "name": "redeemer", "type": "address"},
+            {"indexed": False, "name": "tokens", "type": "uint256"},
+        ],
+    },
+    {
         "type": "event",
         "name": "DecayApplied",
         "anonymous": False,
@@ -90,6 +135,44 @@ TOKEN_ABI: list[dict[str, Any]] = [
             {"indexed": True, "name": "wallet", "type": "address"},
             {"indexed": False, "name": "before", "type": "uint256"},
             {"indexed": False, "name": "after_", "type": "uint256"},
+        ],
+    },
+]
+
+
+# UAIFAISBTRegistry — the subset the API calls.
+SBT_REGISTRY_ABI: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "name": "issueSBT",
+        "stateMutability": "nonpayable",
+        "inputs": [
+            {"name": "to", "type": "address"},
+            {"name": "courseId", "type": "string"},
+            {"name": "metadata", "type": "string"},
+            {"name": "hasGPS", "type": "bool"},
+        ],
+        "outputs": [{"name": "sbtId", "type": "uint256"}],
+    },
+    {
+        "type": "function",
+        "name": "hasSBTForCourse",
+        "stateMutability": "view",
+        "inputs": [
+            {"name": "holder", "type": "address"},
+            {"name": "courseId", "type": "string"},
+        ],
+        "outputs": [{"name": "", "type": "bool"}],
+    },
+    {
+        "type": "event",
+        "name": "SBTIssued",
+        "anonymous": False,
+        "inputs": [
+            {"indexed": True, "name": "to", "type": "address"},
+            {"indexed": False, "name": "sbtId", "type": "uint256"},
+            {"indexed": False, "name": "courseId", "type": "string"},
+            {"indexed": False, "name": "hasGPS", "type": "bool"},
         ],
     },
 ]
@@ -105,19 +188,35 @@ class ChainPeaceCoin:
         rpc_url: str,
         token_address: str,
         signer: SignerService,
+        sbt_registry_address: str | None = None,
         request_timeout: float = 10.0,
     ) -> None:
         self._w3 = AsyncWeb3(
             AsyncHTTPProvider(rpc_url, request_kwargs={"timeout": request_timeout})
         )
         self._token_address = AsyncWeb3.to_checksum_address(token_address)
+        self._sbt_registry_address = (
+            AsyncWeb3.to_checksum_address(sbt_registry_address) if sbt_registry_address else None
+        )
         self._signer = signer
         self._contract: AsyncContract | None = None
+        self._sbt_contract: AsyncContract | None = None
 
     def _token(self) -> AsyncContract:
         if self._contract is None:
             self._contract = self._w3.eth.contract(address=self._token_address, abi=TOKEN_ABI)
         return self._contract
+
+    def _sbt_registry(self) -> AsyncContract:
+        if self._sbt_registry_address is None:
+            raise RuntimeError(
+                "SBT operations need peacecoin_sbt_registry_address to be configured."
+            )
+        if self._sbt_contract is None:
+            self._sbt_contract = self._w3.eth.contract(
+                address=self._sbt_registry_address, abi=SBT_REGISTRY_ABI
+            )
+        return self._sbt_contract
 
     async def create_wallet(self) -> str:
         return await self._signer.mint_member_account()
@@ -236,6 +335,69 @@ class ChainPeaceCoin:
         checksummed = [AsyncWeb3.to_checksum_address(w) for w in wallets]
         fn = self._token().functions.applyDecayBatch(checksummed)
         return await self._build_sign_send(self._signer.relayer_account, fn)
+
+    async def create_distribution_code(
+        self,
+        code_hash: str,
+        tokens_per_redeem: int,
+        max_redeems: int,
+        valid_from: int,
+        valid_until: int,
+        course_id: str,
+    ) -> str:
+        """`createDistributionCode` is onlyOwner, so the owner key signs it."""
+        fn = self._token().functions.createDistributionCode(
+            HexBytes(code_hash),
+            tokens_per_redeem,
+            max_redeems,
+            valid_from,
+            valid_until,
+            course_id,
+        )
+        return await self._build_sign_send(self._signer.owner_account, fn)
+
+    async def redeem_distribution_code(
+        self,
+        code_id: int,
+        plain_code: str,
+        redeemer_address: str,
+    ) -> str:
+        """Signed by the redeemer, because the contract mints to `msg.sender`.
+
+        A relayer signing this would credit itself, which is the hazard the
+        phase plan flagged. We hold the member's key (custodial, D2), so the
+        member can sign their own redemption — the relayer only funds the gas.
+        """
+        redeemer = await self._signer.account_for(redeemer_address)
+        if redeemer is None:
+            raise RuntimeError(f"no local key for redeemer {redeemer_address}")
+        await self._ensure_gas(redeemer.address)
+
+        fn = self._token().functions.redeemDistributionCode(code_id, plain_code)
+        return await self._build_sign_send(redeemer, fn)
+
+    async def issue_sbt(
+        self,
+        to_address: str,
+        course_id: str,
+        metadata: str,
+        has_gps: bool,
+    ) -> str:
+        """`issueSBT` is onlyOwner on the registry, so the owner key signs."""
+        fn = self._sbt_registry().functions.issueSBT(
+            AsyncWeb3.to_checksum_address(to_address),
+            course_id,
+            metadata,
+            has_gps,
+        )
+        return await self._build_sign_send(self._signer.owner_account, fn)
+
+    async def has_sbt_for_course(self, holder_address: str, course_id: str) -> bool:
+        checksum = AsyncWeb3.to_checksum_address(holder_address)
+        held: bool = (
+            await self._sbt_registry().functions.hasSBTForCourse(checksum, course_id).call()
+        )
+        return held
 
     async def _build_sign_send(
         self, account: Any, fn: Any, *, gas_buffer_bps: int = GAS_BUFFER_BPS

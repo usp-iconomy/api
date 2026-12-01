@@ -7,6 +7,7 @@ from iconomy.circulation.decay import DecayKeeper
 from iconomy.config import Settings, get_settings
 from iconomy.core.db import Database
 from iconomy.core.logging import configure_logging, get_logger
+from iconomy.courses.completion import CompletionChecker
 from iconomy.indexer.outbox import OutboxProcessor
 from iconomy.indexer.service import ChainIndexer
 from iconomy.peacecoin import PeaceCoinAdapter, SignerService, build_adapter, build_signer
@@ -41,6 +42,13 @@ async def decay_keeper(ctx: dict[str, Any]) -> int:
     return await keeper.tick()
 
 
+async def check_course_completions(ctx: dict[str, Any]) -> int:
+    checker: CompletionChecker | None = ctx.get("completion_checker")
+    if checker is None:
+        return 0
+    return await checker.check_all()
+
+
 async def startup(ctx: dict[str, Any]) -> None:
     settings = get_settings()
     configure_logging(level=settings.log_level, pretty=settings.is_local)
@@ -53,6 +61,7 @@ async def startup(ctx: dict[str, Any]) -> None:
         DecayKeeper(ctx["database"], ctx["peacecoin"]) if ctx["peacecoin"] else None
     )
     ctx["indexer"] = _build_indexer(settings, ctx["database"])
+    ctx["completion_checker"] = CompletionChecker(ctx["database"])
     logger.info(
         "worker_startup",
         indexer_enabled=ctx["indexer"] is not None,
@@ -87,13 +96,11 @@ def _build_indexer(settings: Settings, database: Database) -> ChainIndexer | Non
     if settings.peacecoin_token_address is None:
         logger.warning("indexer_disabled_missing_token_address")
         return None
-    sbt = settings.peacecoin_sbt_registry_address
-    extras = [sbt] if sbt else []
     return ChainIndexer(
         database,
         rpc_url=str(settings.peacecoin_rpc_url),
         token_address=settings.peacecoin_token_address,
-        extra_cursors=extras,
+        sbt_registry_address=settings.peacecoin_sbt_registry_address,
     )
 
 
@@ -103,6 +110,7 @@ class WorkerSettings:
         index_chain_events,
         process_pending_intents,
         decay_keeper,
+        check_course_completions,
     ]
     cron_jobs: ClassVar[list[Any]] = [
         cron(heartbeat, minute=0, run_at_startup=False),
@@ -112,6 +120,12 @@ class WorkerSettings:
         cron(process_pending_intents, second={10, 30, 50}, run_at_startup=False),
         # Decay daily at 03:00 UTC (RN-01).
         cron(decay_keeper, hour=3, minute=0, run_at_startup=False),
+        # Completion check every 5 minutes (RF-05).
+        cron(
+            check_course_completions,
+            minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55},
+            run_at_startup=False,
+        ),
     ]
     on_startup = startup
     on_shutdown = shutdown

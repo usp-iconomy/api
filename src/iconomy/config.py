@@ -37,6 +37,15 @@ class Settings(BaseSettings):
     # at rest. Without it the API falls back to an in-memory store, which loses
     # every member wallet on restart — fine for tests, never for a pilot.
     peacecoin_key_encryption_key: SecretStr | None = None
+    # Contract owner key. Separate from the relayer on purpose: the relayer
+    # only pays gas, while this key can mint supply and issue Token Alma.
+    peacecoin_owner_private_key: SecretStr | None = None
+
+    # Fase C — courses
+    completion_check_interval_minutes: int = 5
+    distribution_code_validity_days: int = 90
+    distribution_code_tokens: int = 100
+    distribution_code_max_redeems: int = 50
 
     oidc_issuer: HttpUrl
     oidc_audience: str = "iconomy-api"
@@ -55,6 +64,7 @@ class Settings(BaseSettings):
         "peacecoin_sbt_registry_address",
         "peacecoin_relayer_private_key",
         "peacecoin_key_encryption_key",
+        "peacecoin_owner_private_key",
         "oidc_jwks_uri",
         mode="before",
     )

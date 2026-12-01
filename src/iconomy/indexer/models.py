@@ -17,6 +17,7 @@ class OnchainIntentKind(StrEnum):
     """What the API asked the relayer to do (expands in later phases)."""
 
     SEND_WITH_MESSAGE = "send_with_message"
+    CREATE_DISTRIBUTION_CODE = "create_distribution_code"
     REDEEM_DISTRIBUTION_CODE = "redeem_distribution_code"
     ISSUE_SBT = "issue_sbt"
     ADMIN_MINT = "admin_mint"

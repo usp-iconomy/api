@@ -6,22 +6,25 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import String as SAString
+from sqlalchemy import cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from iconomy.accounts.models import User
 from iconomy.circulation.models import CirculationEvent, Sentiment
+from iconomy.courses.models import Course
 
 SLIDING_WINDOW_DAYS = 30
 
 
 class EnrichedCirculationEvent(NamedTuple):
-    """Row with sender/recipient names resolved by the join."""
+    """Row with sender/recipient names and optional course title resolved."""
 
     event: CirculationEvent
     sender_name: str
     recipient_name: str
+    course_title: str | None = None
 
 
 class CirculationRepository:
@@ -48,9 +51,14 @@ class CirculationRepository:
                 CirculationEvent,
                 func.coalesce(sender.name, "Anônimo"),
                 func.coalesce(recipient.name, "Anônimo"),
+                Course.title,
             )
             .outerjoin(sender, CirculationEvent.sender_user_id == sender.id)
             .outerjoin(recipient, CirculationEvent.recipient_user_id == recipient.id)
+            .outerjoin(
+                Course,
+                CirculationEvent.course_id == cast(Course.id, SAString),
+            )
             .order_by(CirculationEvent.occurred_at.desc())
             .limit(limit)
             .offset(offset)
@@ -61,7 +69,7 @@ class CirculationRepository:
             statement = statement.where(CirculationEvent.occurred_at >= since)
 
         rows = (await self._session.execute(statement)).all()
-        return [EnrichedCirculationEvent(ev, s, r) for ev, s, r in rows]
+        return [EnrichedCirculationEvent(ev, s, r, t) for ev, s, r, t in rows]
 
     async def list_transactions(
         self,
@@ -78,9 +86,14 @@ class CirculationRepository:
                 CirculationEvent,
                 func.coalesce(sender.name, "Anônimo"),
                 func.coalesce(recipient.name, "Anônimo"),
+                Course.title,
             )
             .outerjoin(sender, CirculationEvent.sender_user_id == sender.id)
             .outerjoin(recipient, CirculationEvent.recipient_user_id == recipient.id)
+            .outerjoin(
+                Course,
+                CirculationEvent.course_id == cast(Course.id, SAString),
+            )
             .where(
                 or_(
                     CirculationEvent.sender_user_id == user_id,
@@ -92,7 +105,7 @@ class CirculationRepository:
             .offset(offset)
         )
         rows = (await self._session.execute(statement)).all()
-        return [EnrichedCirculationEvent(ev, s, r) for ev, s, r in rows]
+        return [EnrichedCirculationEvent(ev, s, r, t) for ev, s, r, t in rows]
 
     async def circulation_30d(self, wallet_address: str) -> int:
         """Sliding window (RN-03): sum of amounts sent in the last 30 days.

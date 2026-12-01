@@ -78,10 +78,22 @@ class SignerService:
     (`sendWithMessage`, redeem…). This class never exposes raw keys outside.
     """
 
-    def __init__(self, store: KeyStore, *, relayer_private_key: bytes | None) -> None:
+    def __init__(
+        self,
+        store: KeyStore,
+        *,
+        relayer_private_key: bytes | None,
+        owner_private_key: bytes | None = None,
+    ) -> None:
         self._store = store
         self._relayer: LocalAccount | None = (
             Account.from_key(relayer_private_key) if relayer_private_key else None
+        )
+        # The contract owner. Kept apart from the relayer because its blast
+        # radius is different: the relayer only pays gas, this key can mint
+        # supply and issue Token Alma.
+        self._owner: LocalAccount | None = (
+            Account.from_key(owner_private_key) if owner_private_key else None
         )
 
     @property
@@ -100,6 +112,23 @@ class SignerService:
                 "Relayer key is not configured (settings.peacecoin_relayer_private_key)."
             )
         return self._relayer
+
+    @property
+    def has_owner(self) -> bool:
+        return self._owner is not None
+
+    @property
+    def owner_address(self) -> str | None:
+        return self._owner.address if self._owner is not None else None
+
+    @property
+    def owner_account(self) -> LocalAccount:
+        """Signs owner-only contract calls (issueSBT, createDistributionCode)."""
+        if self._owner is None:
+            raise RuntimeError(
+                "This operation needs the contract owner key (set peacecoin_owner_private_key)."
+            )
+        return self._owner
 
     async def mint_member_account(self) -> str:
         """Create a new member account and remember its key. Returns address."""
