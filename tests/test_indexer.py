@@ -13,6 +13,8 @@ from sqlalchemy import select
 from iconomy.accounts.models import User
 from iconomy.circulation.models import CirculationEvent, Sentiment
 from iconomy.core.db import Database
+from iconomy.courses.models import Course, CourseStatus
+from iconomy.enrollments.models import Enrollment, EnrollmentStatus
 from iconomy.indexer.models import (
     IndexerCursor,
     OnchainIntent,
@@ -22,6 +24,7 @@ from iconomy.indexer.models import (
 from iconomy.indexer.service import (
     CONFIRMATIONS,
     ChainIndexer,
+    SbtIssuedEventData,
     SentEventData,
 )
 
@@ -310,3 +313,104 @@ def test_tick_keeps_cursor_when_fetch_fails(database: Database) -> None:
     row = _read_cursor(database)
     assert row is not None
     assert row.last_block == 100  # unchanged
+
+
+# --- SBTIssued closes the enrollment ----------------------------------------
+#
+# The usual order is: the completion cron moves the row to COMPLETING and
+# queues the SBT, then the event lands. A handler that only matched ACTIVE
+# would leave every enrollment in COMPLETING for good — which is what the
+# Sepolia smoke run found.
+
+
+def _seed_course_and_enrollment(
+    database: Database, user_id: uuid.UUID, status: EnrollmentStatus
+) -> uuid.UUID:
+    course_id = uuid.uuid4()
+
+    async def insert() -> None:
+        async with database.session() as session:
+            session.add(
+                Course(
+                    id=course_id,
+                    title="Curso de Teste",
+                    description="Descrição suficientemente longa.",
+                    instructor_id=user_id,
+                    workload_hours=10,
+                    access_types=["open"],
+                    issues_sbt=True,
+                    status=CourseStatus.PUBLISHED,
+                    published_at=datetime.now(UTC),
+                )
+            )
+            session.add(
+                Enrollment(course_id=course_id, user_id=user_id, access_type="open", status=status)
+            )
+
+    falcon.util.async_to_sync(insert)
+    return course_id
+
+
+def _enrollment(database: Database, user_id: uuid.UUID) -> Enrollment:
+    async def read() -> Enrollment:
+        async with database.session() as session:
+            row = (
+                await session.execute(select(Enrollment).where(Enrollment.user_id == user_id))
+            ).scalar_one()
+            session.expunge(row)
+            return row
+
+    return falcon.util.async_to_sync(read)
+
+
+def _issue_sbt(
+    database: Database, indexer: ChainIndexer, wallet: str, course_id: uuid.UUID
+) -> None:
+    event = SbtIssuedEventData(
+        tx_hash="0x" + uuid.uuid4().hex.ljust(64, "0")[:64],
+        block_number=500,
+        log_index=0,
+        occurred_at=datetime.now(UTC),
+        to_address=wallet,
+        sbt_id=int(uuid.uuid4().int % 100_000),
+        course_id=str(course_id),
+        has_gps=False,
+    )
+
+    async def apply() -> None:
+        async with database.session() as session:
+            await indexer._apply_sbt_issued(session, event)
+
+    falcon.util.async_to_sync(apply)
+
+
+def test_sbt_closes_an_enrollment_the_cron_had_moved_to_completing(database: Database) -> None:
+    wallet = "0x" + "a" * 40
+    user_id = _seed_user(database, "sbt-completing@example.org", wallet)
+    course_id = _seed_course_and_enrollment(database, user_id, EnrollmentStatus.COMPLETING)
+
+    _issue_sbt(database, _indexer(database, head=600), wallet, course_id)
+
+    enrollment = _enrollment(database, user_id)
+    assert enrollment.status == EnrollmentStatus.COMPLETED
+    assert enrollment.completed_at is not None
+
+
+def test_sbt_closes_an_enrollment_issued_by_hand_without_the_cron(database: Database) -> None:
+    wallet = "0x" + "b" * 40
+    user_id = _seed_user(database, "sbt-active@example.org", wallet)
+    course_id = _seed_course_and_enrollment(database, user_id, EnrollmentStatus.ACTIVE)
+
+    _issue_sbt(database, _indexer(database, head=600), wallet, course_id)
+
+    assert _enrollment(database, user_id).status == EnrollmentStatus.COMPLETED
+
+
+def test_sbt_does_not_reopen_a_dropped_enrollment(database: Database) -> None:
+    wallet = "0x" + "c" * 40
+    user_id = _seed_user(database, "sbt-dropped@example.org", wallet)
+    course_id = _seed_course_and_enrollment(database, user_id, EnrollmentStatus.DROPPED)
+
+    _issue_sbt(database, _indexer(database, head=600), wallet, course_id)
+
+    assert _enrollment(database, user_id).status == EnrollmentStatus.DROPPED

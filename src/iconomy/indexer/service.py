@@ -383,7 +383,7 @@ class ChainIndexer:
         )
 
         if holder_user_id is not None:
-            await _complete_enrollment(session, holder_user_id, event.course_id)
+            await _complete_enrollment(session, holder_user_id, event.course_id, event.occurred_at)
 
         await _reconcile_intent(session, event.tx_hash)
         logger.info(
@@ -502,19 +502,25 @@ async def _resolve_course_title(session: AsyncSession, course_id: str) -> str | 
     ).scalar_one_or_none()
 
 
-async def _complete_enrollment(session: AsyncSession, user_id: uuid.UUID, course_id: str) -> None:
-    """Mark the first active enrollment for this (user, course) pair as COMPLETING.
-    The completion cron (C7) will verify criteria and issue the SBT; here we just
-    record that the event happened so the cron knows to pick it up.
+async def _complete_enrollment(
+    session: AsyncSession, user_id: uuid.UUID, course_id: str, occurred_at: datetime
+) -> None:
+    """Close the enrollment for this (user, course) pair: the Token Alma landed.
+
+    Matches COMPLETING as well as ACTIVE. The usual path is the completion
+    cron moving the row to COMPLETING and queuing the SBT, so by the time the
+    event arrives ACTIVE no longer matches — an enrollment that only accepted
+    ACTIVE here would sit in COMPLETING for good. ACTIVE stays in the clause
+    for an SBT issued outside the cron, by hand.
     """
     await session.execute(
         update(Enrollment)
         .where(
             Enrollment.user_id == user_id,
             cast(Enrollment.course_id, SAString) == course_id,
-            Enrollment.status == EnrollmentStatus.ACTIVE,
+            Enrollment.status.in_((EnrollmentStatus.ACTIVE, EnrollmentStatus.COMPLETING)),
         )
-        .values(status=EnrollmentStatus.COMPLETING)
+        .values(status=EnrollmentStatus.COMPLETED, completed_at=occurred_at)
     )
 
 

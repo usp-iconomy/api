@@ -28,6 +28,7 @@ class OnchainIntentStatus(StrEnum):
     SUBMITTED = "submitted"
     CONFIRMED = "confirmed"
     FAILED = "failed"
+    STUCK = "stuck"
 
 
 class OnchainIntent(Base):

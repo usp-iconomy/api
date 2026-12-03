@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from falcon import testing
 from sqlalchemy import text
 
+from iconomy.accounts import grants as accounts_grants  # noqa: F401  (same)
 from iconomy.accounts import models  # noqa: F401  (registers the tables on Base)
 from iconomy.achievements import models as achievements_models  # noqa: F401  (same)
 from iconomy.app import create_app
@@ -59,6 +60,10 @@ def settings() -> Settings:
         oidc_audience=AUDIENCE,
         # Pin the adapter so tests do not drift with the developer's .env.
         peacecoin_adapter="fake",
+        # Same reason: a developer running the pilot locally has this switched
+        # on, and every test that counts intents would see one extra.
+        welcome_grant_tokens=0,
+        welcome_grant_email_allowlist=[],
     )
 
 

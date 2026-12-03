@@ -1,0 +1,18 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$APP_HOST} {
+	reverse_proxy front:3000
+}
+
+{$AUTH_HOST} {
+	@admin_blocked {
+		path /admin /admin/*
+		not remote_ip {$ADMIN_IP_ALLOWLIST}
+	}
+	handle @admin_blocked {
+		respond 403
+	}
+	reverse_proxy keycloak:8080
+}

@@ -1,3 +1,6 @@
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from iconomy.accounts.grant_service import queue_grant
 from iconomy.accounts.models import User, UserRole
 from iconomy.accounts.repository import UserRepository
 from iconomy.core.db import Database
@@ -8,6 +11,9 @@ from iconomy.peacecoin.adapter import PeaceCoinAdapter
 
 logger = get_logger(__name__)
 
+# Shown to the member in their statement, so it is written for them.
+WELCOME_GRANT_REASON = "pontos de boas-vindas"
+
 
 class AccountService:
     def __init__(
@@ -16,10 +22,16 @@ class AccountService:
         *,
         institutional_domain: str,
         peacecoin: PeaceCoinAdapter,
+        welcome_grant_tokens: int = 0,
+        welcome_grant_email_allowlist: list[str] | None = None,
     ) -> None:
         self._database = database
         self._institutional_domain = institutional_domain.strip().lower()
         self._peacecoin = peacecoin
+        self._welcome_tokens = welcome_grant_tokens
+        self._welcome_allowlist = {
+            email.strip().lower() for email in (welcome_grant_email_allowlist or [])
+        }
 
     def _is_institutional(self, email: str) -> bool:
         domain = email.rpartition("@")[2]
@@ -49,6 +61,10 @@ class AccountService:
             # Back-fill the wallet when a prior sign-in happened before the
             # chain adapter was reachable. Idempotent: no-op once set.
             await self._ensure_wallet(user)
+            # After the wallet, never before: a grant needs somewhere to go.
+            # Placed here rather than in `_provision` so a member whose wallet
+            # only arrived on the back-fill is not left without their points.
+            await self._ensure_welcome_grant(session, user)
 
             # The session does not autoflush, so pending edits must reach the
             # database before `refresh` reads the row back.
@@ -98,6 +114,30 @@ class AccountService:
                 subject=user.external_subject,
                 error=str(exc),
             )
+
+    async def _ensure_welcome_grant(self, session: AsyncSession, user: User) -> None:
+        """Queue the member's first points, once.
+
+        Idempotent through the intent's `welcome:<user_id>` key, so signing in
+        again never credits twice. A failure here must not cost the member
+        their session: they can sign in, they just have nothing to send yet,
+        and an operator can repair it with `member grant`.
+        """
+        if self._welcome_tokens <= 0 or user.wallet_address is None:
+            return
+        if self._welcome_allowlist and user.email.lower() not in self._welcome_allowlist:
+            logger.info("welcome_grant_skipped_not_invited", user_id=str(user.id))
+            return
+        try:
+            await queue_grant(
+                session,
+                user,
+                amount_tokens=self._welcome_tokens,
+                reason=WELCOME_GRANT_REASON,
+                idempotency_key=f"welcome:{user.id}",
+            )
+        except Exception as exc:
+            logger.warning("welcome_grant_failed", user_id=str(user.id), error=str(exc))
 
     def _refresh_from_identity(self, user: User, identity: Identity) -> None:
         if user.email != identity.email:

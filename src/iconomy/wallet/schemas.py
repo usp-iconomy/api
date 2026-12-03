@@ -17,3 +17,7 @@ class WalletSummary(Schema):
     soul_token_count: int
     reputation_stars: ReputationStars
     reputation_label: str
+    # Points queued but not yet on-chain. Without this a member who has just
+    # registered sees a bare zero and concludes the platform is broken, when
+    # their first points are a minute away.
+    pending_grant_tokens: int = 0

@@ -63,6 +63,7 @@ class IntentStatus(StrEnum):
     SUBMITTED = "submitted"  # on-chain, waiting for the indexer to see it
     CONFIRMED = "confirmed"  # indexed; the feed already shows it
     FAILED = "failed"  # gave up after retries
+    STUCK = "stuck"  # no receipt after the deadline; requires manual review
 
 
 class IntentStatusResponse(Schema):

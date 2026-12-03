@@ -1,8 +1,8 @@
 from functools import lru_cache
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import HttpUrl, PostgresDsn, RedisDsn, SecretStr, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 Environment = Literal["local", "ci", "staging", "production"]
 PeaceCoinAdapter = Literal["fake", "http", "chain"]
@@ -42,6 +42,23 @@ class Settings(BaseSettings):
     peacecoin_owner_private_key: SecretStr | None = None
 
     # Fase C — courses
+    # Welcome grant (pilot). Someone who registers starts with nothing, and
+    # nothing is what they can do: access is earned by circulating, and you
+    # cannot circulate zero. Set to 0 to switch the whole thing off.
+    welcome_grant_tokens: int = 0
+    # Who gets it. Empty means everyone who registers. The list exists because
+    # self-registration is open and each new member costs the relayer gas, so
+    # a pilot invites rather than admits.
+    # NoDecode: without it pydantic-settings tries to read the env value as
+    # JSON before any validator runs, and a plain comma-separated list fails.
+    welcome_grant_email_allowlist: Annotated[list[str], NoDecode] = []
+
+    # Below this the relayer can no longer drip gas to new members, so every
+    # first transaction stalls. In ETH.
+    relayer_min_eth: float = 0.02
+    # Where operational alarms go (gas low, intent stuck). Empty: log only.
+    alert_webhook_url: SecretStr | None = None
+
     completion_check_interval_minutes: int = 5
     distribution_code_validity_days: int = 90
     distribution_code_tokens: int = 100
@@ -65,12 +82,25 @@ class Settings(BaseSettings):
         "peacecoin_relayer_private_key",
         "peacecoin_key_encryption_key",
         "peacecoin_owner_private_key",
+        "alert_webhook_url",
         "oidc_jwks_uri",
         mode="before",
     )
     @classmethod
     def _empty_string_is_none(cls, value: object) -> object:
         return None if value == "" else value
+
+    @field_validator("welcome_grant_email_allowlist", mode="before")
+    @classmethod
+    def _split_emails(cls, value: object) -> object:
+        """Accept `a@x.org,b@y.org` as well as a JSON list.
+
+        Whoever edits the server's .env should not have to write JSON, and a
+        stray space must not quietly exclude someone from the pilot.
+        """
+        if isinstance(value, str):
+            return [item.strip().lower() for item in value.split(",") if item.strip()]
+        return value
 
     @property
     def is_local(self) -> bool:
