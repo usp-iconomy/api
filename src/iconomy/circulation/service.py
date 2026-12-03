@@ -10,6 +10,8 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
+from iconomy.accounts.grant_service import list_grants
+from iconomy.accounts.grants import TokenGrant, TokenGrantStatus
 from iconomy.accounts.models import User
 from iconomy.circulation.models import Sentiment
 from iconomy.circulation.repository import (
@@ -135,7 +137,14 @@ class CirculationService:
         async with self._database.session() as session:
             repo = CirculationRepository(session)
             rows = await repo.list_transactions(user.id, limit=limit, offset=offset)
-            return [_to_transaction(row, user) for row in rows]
+            transactions = [_to_transaction(row, user) for row in rows]
+            # Grants are not circulation events — they never hit
+            # `circulation_events` — but to the member they are money arriving,
+            # so the statement has to explain them.
+            grants = await list_grants(session, user.id, limit=limit)
+            transactions.extend(_to_grant_transaction(grant) for grant in grants)
+            transactions.sort(key=lambda t: t.occurred_at, reverse=True)
+            return transactions[:limit]
 
 
 def _to_entry(row: EnrichedCirculationEvent) -> CirculationEntryResponse:
@@ -149,6 +158,23 @@ def _to_entry(row: EnrichedCirculationEvent) -> CirculationEntryResponse:
         occurred_at=event.occurred_at,
         sentiment=Sentiment(event.sentiment),
         course_title=row.course_title,
+    )
+
+
+def _to_grant_transaction(grant: TokenGrant) -> TransactionResponse:
+    """A grant reads as money received, with the reason in place of a sender."""
+    amount_tokens = to_tokens(grant.amount)
+    return TransactionResponse(
+        id=grant.id,
+        kind=TransactionKind.RECEIVED,
+        description=f"Recebeu {amount_tokens} UAIFAI — {grant.reason}",
+        amount=amount_tokens,
+        occurred_at=grant.occurred_at,
+        status=(
+            TransactionStatus.COMPLETED
+            if grant.status == TokenGrantStatus.COMPLETED
+            else TransactionStatus.PENDING
+        ),
     )
 
 

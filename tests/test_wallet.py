@@ -29,6 +29,7 @@ def test_wallet_me_returns_summary_shape(
         "soulTokenCount",
         "reputationStars",
         "reputationLabel",
+        "pendingGrantTokens",
     }
 
 

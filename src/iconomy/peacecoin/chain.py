@@ -7,14 +7,16 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from eth_typing import ChecksumAddress
+from eth_typing import ChecksumAddress, HexStr
 from hexbytes import HexBytes
 from web3 import AsyncHTTPProvider, AsyncWeb3
 from web3.contract import AsyncContract
+from web3.exceptions import TransactionNotFound
 from web3.types import TxParams, Wei
 
 from iconomy.core.hexutil import to_hex_string
 from iconomy.core.logging import get_logger
+from iconomy.peacecoin.adapter import TxOutcome
 from iconomy.peacecoin.signer import SignerService
 
 logger = get_logger(__name__)
@@ -26,6 +28,13 @@ logger = get_logger(__name__)
 GAS_DRIP_THRESHOLD_WEI = 5 * 10**14  # 0.0005 ETH
 GAS_DRIP_AMOUNT_WEI = 2 * 10**15  # 0.002 ETH
 GAS_DRIP_TIMEOUT_SECONDS = 180
+
+# How much room to leave above the current base fee. Two means the base fee
+# can double before the transaction becomes unmineable — several blocks of
+# headroom, and the unused part is refunded, so overshooting costs nothing.
+BASE_FEE_HEADROOM = 2
+# A tip of zero risks being dropped by nodes that filter on it.
+MIN_PRIORITY_FEE_WEI = 10**6  # 0.001 gwei
 # Load-balanced RPCs can answer the next call from a node a block behind, so we
 # confirm the drip is visible before relying on it.
 GAS_VISIBILITY_ATTEMPTS = 10
@@ -50,6 +59,16 @@ TOKEN_ABI: list[dict[str, Any]] = [
         "stateMutability": "pure",
         "inputs": [],
         "outputs": [{"name": "", "type": "string"}],
+    },
+    {
+        "type": "function",
+        "name": "adminMint",
+        "stateMutability": "nonpayable",
+        "inputs": [
+            {"name": "to", "type": "address"},
+            {"name": "amount", "type": "uint256"},
+        ],
+        "outputs": [],
     },
     {
         "type": "function",
@@ -289,13 +308,15 @@ class ChainPeaceCoin:
         }
         gas = _with_buffer(await self._w3.eth.estimate_gas(estimate))
 
+        max_fee, priority_fee = await self._fee_caps()
         signed = relayer.sign_transaction(
             {
                 "to": checksum,
                 "value": GAS_DRIP_AMOUNT_WEI,
                 "nonce": await self._w3.eth.get_transaction_count(relayer.address, "pending"),
                 "chainId": await self._w3.eth.chain_id,
-                "gasPrice": await self._w3.eth.gas_price,
+                "maxFeePerGas": max_fee,
+                "maxPriorityFeePerGas": priority_fee,
                 "gas": gas,
             }
         )
@@ -308,6 +329,36 @@ class ChainPeaceCoin:
             tx_hash=to_hex_string(tx_hash),
         )
         await self._await_gas_visibility(checksum)
+
+    async def _fee_caps(self) -> tuple[Wei, Wei]:
+        """EIP-1559 caps with room for the base fee to climb.
+
+        `eth_gasPrice` is the trap this replaces: it prices the *current*
+        block, so a transaction signed at that price becomes unmineable the
+        moment the base fee ticks up — and then sits in the mempool blocking
+        the sender's nonce, which on the relayer stalls every drip and the
+        decay keeper behind it. Observed on Sepolia with a base fee in the
+        thousands of wei, where a single fuller block moves it by more than
+        the margin `eth_gasPrice` leaves.
+
+        Contract calls get this for free from `build_transaction`; a plain
+        value transfer has to ask for it.
+        """
+        block = await self._w3.eth.get_block("latest")
+        base_fee = block.get("baseFeePerGas")
+        try:
+            priority_fee = int(await self._w3.eth.max_priority_fee)
+        except Exception:
+            # Not every node answers eth_maxPriorityFeePerGas.
+            priority_fee = MIN_PRIORITY_FEE_WEI
+        priority_fee = max(priority_fee, MIN_PRIORITY_FEE_WEI)
+
+        if base_fee is None:
+            # Pre-London chain: there is no base fee to outrun, but the same
+            # headroom argument applies to the legacy price.
+            legacy = int(await self._w3.eth.gas_price) * BASE_FEE_HEADROOM
+            return Wei(legacy), Wei(priority_fee)
+        return Wei(int(base_fee) * BASE_FEE_HEADROOM + priority_fee), Wei(priority_fee)
 
     async def _await_gas_visibility(self, checksum: ChecksumAddress) -> None:
         """Block until the dripped funds are visible to the RPC we will query next.
@@ -391,6 +442,27 @@ class ChainPeaceCoin:
             has_gps,
         )
         return await self._build_sign_send(self._signer.owner_account, fn)
+
+    async def admin_mint(self, to_address: str, amount_wei: int) -> str:
+        """`adminMint` is onlyOwner on the token, so the owner key signs.
+
+        No gas drip for the recipient: minting is paid by the owner, and the
+        member's own wallet is only funded when they first transact.
+        """
+        fn = self._token().functions.adminMint(
+            AsyncWeb3.to_checksum_address(to_address), amount_wei
+        )
+        return await self._build_sign_send(self._signer.owner_account, fn)
+
+    async def transaction_status(self, tx_hash: str) -> TxOutcome:
+        try:
+            receipt = await self._w3.eth.get_transaction_receipt(HexStr(tx_hash))
+        except TransactionNotFound:
+            # Not mined, or the load-balanced RPC answered from a node a block
+            # behind. Either way, nothing to decide yet.
+            return TxOutcome.PENDING
+        status = receipt.get("status")
+        return TxOutcome.SUCCESS if status == 1 else TxOutcome.REVERTED
 
     async def has_sbt_for_course(self, holder_address: str, course_id: str) -> bool:
         checksum = AsyncWeb3.to_checksum_address(holder_address)

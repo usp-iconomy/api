@@ -120,7 +120,9 @@ def test_tick_skips_already_submitted_intents(
     assert falcon.util.async_to_sync(processor.tick) == 0
 
 
-def test_tick_raises_on_unsupported_kind(database: Database, peacecoin: "FakePeaceCoin") -> None:
+def test_a_malformed_payload_fails_without_retrying(
+    database: Database, peacecoin: "FakePeaceCoin"
+) -> None:
     intent_id = uuid.uuid4()
 
     async def enqueue() -> None:
@@ -128,7 +130,7 @@ def test_tick_raises_on_unsupported_kind(database: Database, peacecoin: "FakePea
             session.add(
                 OnchainIntent(
                     id=intent_id,
-                    kind=OnchainIntentKind.ADMIN_MINT,  # not wired yet
+                    kind=OnchainIntentKind.ADMIN_MINT,
                     idempotency_key=str(intent_id),
                     status=OnchainIntentStatus.PENDING,
                     payload={},
@@ -140,11 +142,12 @@ def test_tick_raises_on_unsupported_kind(database: Database, peacecoin: "FakePea
     processor = OutboxProcessor(database, peacecoin)
     falcon.util.async_to_sync(processor.tick)
 
-    # An unknown kind cannot be fixed by retrying, so it fails on attempt one.
+    # A payload with no "to" reads the same way on every retry, so it fails
+    # on attempt one instead of burning the whole allowance.
     intent = _get_intent(database, intent_id)
     assert intent.status == OnchainIntentStatus.FAILED
     assert intent.attempts == 1
-    assert "unsupported" in (intent.failure_reason or "")
+    assert "malformed payload" in (intent.failure_reason or "")
 
 
 # Decay keeper tests here too — shares the same fixtures and style.

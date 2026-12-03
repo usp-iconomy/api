@@ -1,4 +1,7 @@
+from iconomy.accounts.grant_service import list_grants
+from iconomy.accounts.grants import TokenGrantStatus
 from iconomy.accounts.service import AccountService
+from iconomy.achievements.repository import SoulTokenRepository
 from iconomy.circulation.repository import CirculationRepository
 from iconomy.core.db import Database
 from iconomy.core.errors import AppError
@@ -42,16 +45,22 @@ class WalletService:
             circulated_wei = await CirculationRepository(session).circulation_30d(
                 user.wallet_address
             )
+            soul_tokens = await SoulTokenRepository(session).list_for_user(user.id)
+            pending_wei = sum(
+                int(grant.amount)
+                for grant in await list_grants(session, user.id)
+                if grant.status == TokenGrantStatus.PENDING
+            )
         circulated_tokens = to_tokens(circulated_wei)
 
         stars, label = _reputation_stub(tokens_whole)
         return WalletSummary(
             token_balance=tokens_whole,
             circulation_count=circulated_tokens,
-            # Soul tokens come with Fase C (RF-05).
-            soul_token_count=0,
+            soul_token_count=len(soul_tokens),
             reputation_stars=stars,
             reputation_label=label,
+            pending_grant_tokens=to_tokens(pending_wei),
         )
 
 

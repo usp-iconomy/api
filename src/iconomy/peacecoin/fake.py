@@ -4,6 +4,7 @@ import secrets
 from collections import defaultdict
 from dataclasses import dataclass, field
 
+from iconomy.peacecoin.adapter import TxOutcome
 from iconomy.peacecoin.signer import SignerService
 
 # Default decay rate for Fake runs (10%, matches contract default).
@@ -48,6 +49,7 @@ class FakePeaceCoin:
         self._next_code_id = 0
         self._sbts: list[_FakeSbt] = []
         self._next_sbt_id = 0
+        self._tx_outcomes: dict[str, TxOutcome] = {}
 
     async def create_wallet(self) -> str:
         if self._signer is not None:
@@ -160,6 +162,21 @@ class FakePeaceCoin:
     async def has_sbt_for_course(self, holder_address: str, course_id: str) -> bool:
         holder = holder_address.lower()
         return any(s.holder == holder and s.course_id == course_id for s in self._sbts)
+
+    async def admin_mint(self, to_address: str, amount_wei: int) -> str:
+        self._balances[to_address.lower()] += amount_wei
+        return "0x" + secrets.token_hex(32)
+
+    async def transaction_status(self, tx_hash: str) -> TxOutcome:
+        # A fake submission has already taken effect, so it succeeds — unless a
+        # test asked otherwise through `set_tx_outcome`.
+        return self._tx_outcomes.get(tx_hash.lower(), TxOutcome.SUCCESS)
+
+    # Test helper, not part of the Protocol.
+    def set_tx_outcome(self, tx_hash: str, outcome: TxOutcome) -> None:
+        """Force what `transaction_status` reports for a hash — so a test can
+        exercise the reconciler's reverted and still-pending branches."""
+        self._tx_outcomes[tx_hash.lower()] = outcome
 
     # Test helper, not part of the Protocol.
     def credit(self, address: str, amount: int) -> None:

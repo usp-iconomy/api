@@ -35,6 +35,7 @@ from iconomy.core.logging import configure_logging
 from iconomy.core.middleware.authentication import AuthenticationMiddleware
 from iconomy.core.middleware.lifespan import LifespanMiddleware
 from iconomy.core.middleware.request_context import RequestContextMiddleware
+from iconomy.core.preflight import check_startup_config
 from iconomy.core.security.jwks import KeySource, RemoteKeySource
 from iconomy.core.security.tokens import TokenVerifier
 from iconomy.courses.resources import (
@@ -73,6 +74,9 @@ def create_app(
     settings = settings or get_settings()
 
     configure_logging(level=settings.log_level, pretty=settings.is_local)
+    # Refuse unsafe staging/production configuration before creating clients
+    # or the database engine. The worker applies the same guard at startup.
+    check_startup_config(settings)
 
     database = database or Database(str(settings.database_url), echo=settings.database_echo)
     redis = redis or create_redis(str(settings.redis_url))
@@ -99,6 +103,8 @@ def create_app(
         database,
         institutional_domain=settings.institutional_email_domain,
         peacecoin=peacecoin,
+        welcome_grant_tokens=settings.welcome_grant_tokens,
+        welcome_grant_email_allowlist=settings.welcome_grant_email_allowlist,
     )
     wallet = WalletService(database, accounts, peacecoin)
     circulation = CirculationService(database, peacecoin, KeywordSentimentClassifier())

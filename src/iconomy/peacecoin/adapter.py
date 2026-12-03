@@ -1,4 +1,16 @@
+from enum import StrEnum
 from typing import Protocol
+
+
+class TxOutcome(StrEnum):
+    """What a transaction receipt says, for the reconciler (D5)."""
+
+    # No receipt yet: not mined, or the RPC we asked has not caught up.
+    PENDING = "pending"
+    SUCCESS = "success"
+    # Mined and reverted. The side effects the API recorded optimistically
+    # (a provisional enrolment, a pending grant) have to be undone.
+    REVERTED = "reverted"
 
 
 class PeaceCoinAdapter(Protocol):
@@ -80,4 +92,23 @@ class PeaceCoinAdapter(Protocol):
 
     async def has_sbt_for_course(self, holder_address: str, course_id: str) -> bool:
         """Read `hasSBTForCourse` — a view call, so no gas and no signature."""
+        ...
+
+    async def admin_mint(self, to_address: str, amount_wei: int) -> str:
+        """Submit `adminMint(to, amount)` on the token. Owner-only on-chain.
+
+        This is how a member who has never received anything gets their first
+        tokens: without it they cannot circulate, and circulation is what the
+        platform grants access by. Returns the tx hash.
+        """
+        ...
+
+    async def transaction_status(self, tx_hash: str) -> "TxOutcome":
+        """Read a submitted transaction's receipt (D5 reconciliation).
+
+        PENDING until it is mined and visible to the RPC. The reconciler uses
+        this to confirm intents the indexer never will — `adminMint` emits only
+        a plain Transfer, with no event the indexer consumes — and to fail the
+        ones that reverted.
+        """
         ...

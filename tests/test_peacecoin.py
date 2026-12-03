@@ -183,3 +183,90 @@ async def test_ensure_gas_raises_a_clear_error_without_a_relayer() -> None:
     adapter, _signer, _sent = _chain_adapter_with_balance(0, relayer=None)
     with pytest.raises(RuntimeError, match="no relayer is configured"):
         await adapter._ensure_gas("0x" + "1" * 40)
+
+
+# --- EIP-1559 fee caps on the gas drip --------------------------------------
+#
+# A drip priced at `eth_gasPrice` becomes unmineable as soon as the base fee
+# ticks up, and then blocks the relayer's nonce — stalling every later drip
+# and the decay keeper. Observed on Sepolia; these pin the fix.
+
+
+def _adapter_with_fees(*, base_fee: int | None, priority_fee: int | object):
+    from unittest.mock import MagicMock
+
+    from iconomy.peacecoin.chain import ChainPeaceCoin
+
+    adapter = ChainPeaceCoin(
+        rpc_url="http://unused",
+        token_address="0xeCc07c56B92eb6FcF1Fe276d306D236285721F5B",
+        signer=SignerService(InMemoryKeyStore(), relayer_private_key=None),
+    )
+
+    class _Eth:
+        async def get_block(self, _which: str) -> dict[str, int | None]:
+            return {"baseFeePerGas": base_fee}
+
+        @property
+        async def max_priority_fee(self) -> int:
+            if isinstance(priority_fee, Exception):
+                raise priority_fee
+            return int(priority_fee)  # type: ignore[arg-type]
+
+        @property
+        async def gas_price(self) -> int:
+            return 7_000
+
+    fake = MagicMock()
+    fake.eth = _Eth()
+    adapter._w3 = fake  # type: ignore[assignment]
+    return adapter
+
+
+async def test_fee_caps_leave_room_for_the_base_fee_to_climb() -> None:
+    from iconomy.peacecoin.chain import BASE_FEE_HEADROOM
+
+    adapter = _adapter_with_fees(base_fee=3_000, priority_fee=2_000_000)
+    max_fee, priority = await adapter._fee_caps()
+
+    assert priority == 2_000_000
+    assert max_fee == 3_000 * BASE_FEE_HEADROOM + 2_000_000
+    # The whole point: still mineable after the base fee doubles.
+    assert max_fee > 3_000 * 2
+
+
+async def test_fee_caps_floor_a_zero_tip() -> None:
+    from iconomy.peacecoin.chain import MIN_PRIORITY_FEE_WEI
+
+    adapter = _adapter_with_fees(base_fee=3_000, priority_fee=0)
+    _max_fee, priority = await adapter._fee_caps()
+
+    assert priority == MIN_PRIORITY_FEE_WEI
+
+
+async def test_fee_caps_survive_a_node_without_priority_fee_support() -> None:
+    from iconomy.peacecoin.chain import MIN_PRIORITY_FEE_WEI
+
+    adapter = _adapter_with_fees(base_fee=3_000, priority_fee=ValueError("unsupported"))
+    _max_fee, priority = await adapter._fee_caps()
+
+    assert priority == MIN_PRIORITY_FEE_WEI
+
+
+async def test_fee_caps_fall_back_to_a_buffered_legacy_price_before_london() -> None:
+    from iconomy.peacecoin.chain import BASE_FEE_HEADROOM
+
+    adapter = _adapter_with_fees(base_fee=None, priority_fee=1)
+    max_fee, _priority = await adapter._fee_caps()
+
+    assert max_fee == 7_000 * BASE_FEE_HEADROOM
+
+
+async def test_the_stranded_sepolia_price_would_now_be_outbid() -> None:
+    """The exact numbers from the smoke run: a drip signed at 3033 wei while
+    the base fee was 3352 could never be included."""
+    adapter = _adapter_with_fees(base_fee=3_352, priority_fee=0)
+    max_fee, _priority = await adapter._fee_caps()
+
+    assert 3_033 < 3_352  # what went wrong
+    assert max_fee > 3_352  # what the fix guarantees

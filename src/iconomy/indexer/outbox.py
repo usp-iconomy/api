@@ -7,8 +7,13 @@ lock behind (the next run picks the row up again).
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from collections.abc import Callable
+from typing import Any
 
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from iconomy.accounts.grants import TokenGrant
 from iconomy.core.db import Database
 from iconomy.core.logging import get_logger
 from iconomy.indexer.models import OnchainIntent, OnchainIntentKind, OnchainIntentStatus
@@ -30,6 +35,19 @@ class PermanentIntentError(Exception):
     """
 
 
+def _field(payload: dict[str, Any], key: str, cast: Callable[[Any], Any] = str) -> Any:
+    """Read one payload field, or fail the intent for good.
+
+    A payload missing a field, or carrying the wrong type, reads the same way
+    on every retry — so this is permanent, not something to burn five attempts
+    and several minutes of the member's patience on.
+    """
+    try:
+        return cast(payload[key])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PermanentIntentError(f"malformed payload: {key}") from exc
+
+
 class OutboxProcessor:
     def __init__(self, database: Database, peacecoin: PeaceCoinAdapter) -> None:
         self._database = database
@@ -47,10 +65,10 @@ class OutboxProcessor:
             )
             intents = list((await session.execute(statement)).scalars())
             for intent in intents:
-                await self._submit_one(intent)
+                await self._submit_one(session, intent)
         return len(intents)
 
-    async def _submit_one(self, intent: OnchainIntent) -> None:
+    async def _submit_one(self, session: AsyncSession, intent: OnchainIntent) -> None:
         intent.attempts += 1
         try:
             tx_hash = await self._dispatch(intent)
@@ -70,6 +88,10 @@ class OutboxProcessor:
             return
         intent.status = OnchainIntentStatus.SUBMITTED
         intent.tx_hash = tx_hash
+        if intent.kind == OnchainIntentKind.ADMIN_MINT:
+            await session.execute(
+                update(TokenGrant).where(TokenGrant.intent_id == intent.id).values(tx_hash=tx_hash)
+            )
         logger.info(
             "intent_submitted",
             intent_id=str(intent.id),
@@ -82,31 +104,36 @@ class OutboxProcessor:
         p = intent.payload
         if intent.kind == OnchainIntentKind.SEND_WITH_MESSAGE:
             return await self._peacecoin.send_with_message(
-                p["from"],
-                p["to"],
-                int(p["amount_wei"]),
-                p["message"],
-                int(p["sentiment"]),
+                _field(p, "from"),
+                _field(p, "to"),
+                _field(p, "amount_wei", int),
+                _field(p, "message"),
+                _field(p, "sentiment", int),
             )
         if intent.kind == OnchainIntentKind.CREATE_DISTRIBUTION_CODE:
             return await self._peacecoin.create_distribution_code(
-                course_id=p["course_id"],
-                code_hash=p["code_hash"],
-                tokens_per_redeem=int(p["tokens_per_redeem"]),
-                max_redeems=int(p["max_redeems"]),
-                valid_from=int(p["valid_from"]),
-                valid_until=int(p["valid_until"]),
+                course_id=_field(p, "course_id"),
+                code_hash=_field(p, "code_hash"),
+                tokens_per_redeem=_field(p, "tokens_per_redeem", int),
+                max_redeems=_field(p, "max_redeems", int),
+                valid_from=_field(p, "valid_from", int),
+                valid_until=_field(p, "valid_until", int),
             )
         if intent.kind == OnchainIntentKind.REDEEM_DISTRIBUTION_CODE:
             return await self._peacecoin.redeem_distribution_code(
-                code_id=int(p["code_id"]),
-                plain_code=p["plain_code"],
-                redeemer_address=p["redeemer"],
+                code_id=_field(p, "code_id", int),
+                plain_code=_field(p, "plain_code"),
+                redeemer_address=_field(p, "redeemer"),
+            )
+        if intent.kind == OnchainIntentKind.ADMIN_MINT:
+            return await self._peacecoin.admin_mint(
+                to_address=_field(p, "to"),
+                amount_wei=_field(p, "amount_wei", int),
             )
         if intent.kind == OnchainIntentKind.ISSUE_SBT:
             return await self._peacecoin.issue_sbt(
-                to_address=p["to"],
-                course_id=p["course_id"],
+                to_address=_field(p, "to"),
+                course_id=_field(p, "course_id"),
                 metadata=p.get("metadata", "{}"),
                 has_gps=bool(p.get("has_gps", False)),
             )
