@@ -1,0 +1,161 @@
+# Backend (API + Keycloak) numa VPS que já tem nginx nas portas 80/443.
+# O front roda fora daqui (ex.: Vercel). Diferenças para compose.oracle-vercel.yml:
+#   - sem Caddy: o nginx do host termina o TLS (vhosts em deploy/nginx/);
+#   - API e Keycloak publicados só em loopback; nada fica exposto pelo Docker;
+#   - limites de memória, pois a VPS é compartilhada.
+name: usp-iconomy
+
+x-logging: &default_logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-app-env: &app_env
+  DATABASE_URL: postgresql+asyncpg://${APP_DB_USER}:${APP_DB_PASSWORD}@postgres:5432/${APP_DB_NAME}
+  REDIS_URL: redis://redis:6379/0
+  OIDC_ISSUER: https://${AUTH_HOST}/realms/iconomy
+  OIDC_JWKS_URI: http://keycloak:8080/realms/iconomy/protocol/openid-connect/certs
+  PEACECOIN_ADAPTER: chain
+
+services:
+  migrate:
+    image: usp-iconomy-api:${IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: "no"
+    healthcheck:
+      disable: true
+    env_file: .env
+    environment: *app_env
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    mem_limit: 384m
+    logging: *default_logging
+
+  api:
+    image: usp-iconomy-api:${IMAGE_TAG:-local}
+    restart: unless-stopped
+    env_file: .env
+    environment: *app_env
+    ports:
+      - "127.0.0.1:${API_LOCAL_PORT:-8200}:8000"
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health/live')"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    mem_limit: 384m
+    logging: *default_logging
+
+  worker:
+    image: usp-iconomy-api:${IMAGE_TAG:-local}
+    restart: unless-stopped
+    env_file: .env
+    environment: *app_env
+    command: ["arq", "iconomy.worker.WorkerSettings"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys; cmd=open('/proc/1/cmdline','rb').read(); sys.exit(0 if b'arq' in cmd and b'WorkerSettings' in cmd else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    mem_limit: 384m
+    logging: *default_logging
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    command: ["start", "--import-realm"]
+    restart: unless-stopped
+    environment:
+      # Domínio do front, sem https://. Entra no realm (redirectUris/webOrigins)
+      # só na primeira importação; depois, mude pelo console.
+      APP_HOST: ${APP_HOST}
+      SMTP_HOST: ${SMTP_HOST}
+      SMTP_PORT: ${SMTP_PORT}
+      SMTP_FROM: ${SMTP_FROM}
+      SMTP_SSL: ${SMTP_SSL}
+      SMTP_STARTTLS: ${SMTP_STARTTLS}
+      SMTP_AUTH: ${SMTP_AUTH}
+      SMTP_USER: ${SMTP_USER}
+      SMTP_PASSWORD: ${SMTP_PASSWORD}
+      KEYCLOAK_TERMS_TEXT: ${KEYCLOAK_TERMS_TEXT}
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: ${KEYCLOAK_DB_USER}
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+      KC_HOSTNAME: https://${AUTH_HOST}
+      KC_PROXY_HEADERS: xforwarded
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+      JAVA_OPTS_KC_HEAP: -Xms256m -Xmx512m
+    volumes:
+      - ./keycloak/realm-iconomy-realm.json:/opt/keycloak/data/import/iconomy-realm.json:ro
+    ports:
+      - "127.0.0.1:${AUTH_LOCAL_PORT:-8280}:8080"
+    depends_on:
+      postgres: {condition: service_healthy}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '"status": "UP"' <&3
+      interval: 15s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    mem_limit: 900m
+    logging: *default_logging
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${APP_DB_USER}
+      POSTGRES_PASSWORD: ${APP_DB_PASSWORD}
+      POSTGRES_DB: ${APP_DB_NAME}
+      KEYCLOAK_DB_USER: ${KEYCLOAK_DB_USER}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    mem_limit: 256m
+    logging: *default_logging
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "96mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    mem_limit: 128m
+    logging: *default_logging
+
+volumes:
+  postgres_data:
+  redis_data:
