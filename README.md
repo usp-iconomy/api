@@ -108,6 +108,16 @@ make migrate                             # apply
 New models must be imported in `alembic/env.py`, otherwise autogenerate will not see
 them.
 
+## Demo courses with lessons
+
+```bash
+uv run python -m iconomy.ops.courses seed-demo --instructor-email teacher@example.org
+```
+
+Publishes three open courses with three YouTube lessons each, owned by an existing
+member. Re-running skips titles that member already owns. `GET /courses` returns a
+course's `lessons` only to members enrolled in it (and to its author and reviewers).
+
 ## Tests
 
 ```bash

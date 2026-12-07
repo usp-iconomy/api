@@ -31,6 +31,7 @@ from iconomy.courses.schemas import (
     CourseReviewEventResponse,
     CourseSubmissionResponse,
     CreateCourseRequest,
+    LessonResponse,
     MyCourseResponse,
     ReviewRequest,
 )
@@ -259,6 +260,7 @@ class CourseService:
             course_ids = [course.id for course, _ in rows]
             participants = await enrollments.count_participants_by_course(course_ids)
             enrolled = await enrollments.course_ids_for(user.id)
+            enrolled_set = set(enrolled)
             prerequisite_titles = await courses.titles_for(
                 [c.prerequisite_course_id for c, _ in rows if c.prerequisite_course_id is not None]
             )
@@ -271,6 +273,7 @@ class CourseService:
                         prerequisite_titles.get(course.prerequisite_course_id)
                         if course.prerequisite_course_id
                         else None,
+                        show_lessons=course.id in enrolled_set,
                     )
                     for course, name in rows
                 ],
@@ -299,6 +302,7 @@ class CourseService:
                         prerequisite_titles.get(course.prerequisite_course_id)
                         if course.prerequisite_course_id
                         else None,
+                        show_lessons=True,
                     ),
                     status=CourseStatus(course.status),
                     last_note=await courses.last_review_note(course.id),
@@ -349,7 +353,9 @@ class CourseService:
         )
         return CourseSubmissionResponse(
             id=submission.id,
-            course=_to_course_response(course, instructor, participants.get(course.id, 0)),
+            course=_to_course_response(
+                course, instructor, participants.get(course.id, 0), show_lessons=True
+            ),
             submitted_by=submitter_name,
             status=submission.status,
             history=history,
@@ -366,6 +372,8 @@ def _to_course_response(
     instructor: str,
     participants: int,
     prerequisite_title: str | None = None,
+    *,
+    show_lessons: bool = False,
 ) -> CourseResponse:
     return CourseResponse(
         id=course.id,
@@ -380,4 +388,5 @@ def _to_course_response(
         min_circulation=course.min_circulation,
         prerequisite_course_id=course.prerequisite_course_id,
         prerequisite_title=prerequisite_title,
+        lessons=[LessonResponse(**lesson) for lesson in course.lessons] if show_lessons else [],
     )
