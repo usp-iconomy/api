@@ -1,0 +1,24 @@
+# Caddy para a topologia Oracle + Vercel. Publica dois hosts: a API e o
+# Keycloak. O front está no Vercel, então não aparece aqui. TLS automático via
+# Let's Encrypt (os dois hostnames precisam resolver para esta VM, com 80/443
+# abertos no firewall da nuvem E no da instância).
+{
+	email {$ACME_EMAIL}
+}
+
+# API pública: o front no Vercel a chama server-to-server. Todo endpoint exige
+# token JWT (menos health), então a exposição é controlada.
+{$API_HOST} {
+	reverse_proxy api:8000
+}
+
+{$AUTH_HOST} {
+	@admin_blocked {
+		path /admin /admin/*
+		not remote_ip {$ADMIN_IP_ALLOWLIST}
+	}
+	handle @admin_blocked {
+		respond 403
+	}
+	reverse_proxy keycloak:8080
+}
