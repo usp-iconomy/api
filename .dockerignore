@@ -9,3 +9,7 @@ __pycache__
 .ruff_cache
 tests
 scripts
+**/.env
+**/.env.*
+!.env.example
+deploy
