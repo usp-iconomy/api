@@ -2,14 +2,15 @@
 # Instala o tema de login do Keycloak (usp-iconomy-theme.jar) em deploy/keycloak/providers/
 # e recria o container keycloak só quando o jar muda. Idempotente: pode rodar a cada deploy.
 #
-#   deploy/keycloak/install-theme.sh               # baixa a release keycloak-theme do usp-iconomy/front
-#   deploy/keycloak/install-theme.sh caminho.jar   # instala um jar local
+#   deploy/keycloak/install-theme.sh caminho.jar   # instala um jar local (artifact do workflow do front)
+#   deploy/keycloak/install-theme.sh               # baixa de KEYCLOAK_THEME_URL, se definida
 #
-# Variáveis: KEYCLOAK_THEME_URL (URL do jar; o .sha256 fica em "$URL.sha256"),
+# O repo do front (viniciomendesr/usp-iconomy-front) é privado: sem URL pública
+# padrão. Variáveis: KEYCLOAK_THEME_URL (URL do jar; o .sha256 fica em "$URL.sha256"),
 # COMPOSE_FILE (padrão compose.vps.yml, relativo a deploy/).
 set -euo pipefail
 
-THEME_URL=${KEYCLOAK_THEME_URL:-https://github.com/usp-iconomy/front/releases/download/keycloak-theme/usp-iconomy-theme.jar}
+THEME_URL=${KEYCLOAK_THEME_URL:-}
 THEME_NAME=usp-iconomy
 KC_DIR=$(cd "$(dirname "$0")" && pwd)
 DEPLOY_DIR=$(dirname "$KC_DIR")
@@ -24,6 +25,13 @@ trap 'rm -rf "$tmp"' EXIT
 
 if [[ $# -ge 1 ]]; then
   cp "$1" "$tmp/theme.jar"
+elif [[ -z $THEME_URL ]]; then
+  if [[ -f $TARGET ]]; then
+    log "nenhum jar informado; mantenho o instalado."
+    exit 0
+  fi
+  log "informe o jar: install-theme.sh caminho.jar" >&2
+  exit 1
 else
   if ! curl -fsSL --retry 3 -o "$tmp/theme.jar" "$THEME_URL" ||
      ! curl -fsSL --retry 3 -o "$tmp/theme.jar.sha256" "$THEME_URL.sha256"; then
