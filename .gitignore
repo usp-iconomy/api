@@ -10,3 +10,7 @@ dist/
 
 infrastructure/keycloak/realm-export.json
 deploy/nginx/out/
+
+# Tema do Keycloak: baixado por deploy/keycloak/install-theme.sh
+deploy/keycloak/providers/*.jar
+deploy/keycloak/providers/*.jar.prev

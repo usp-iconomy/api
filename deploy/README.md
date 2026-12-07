@@ -34,6 +34,24 @@ docker compose --env-file api/deploy/.env -f api/deploy/compose.prod.yml exec fr
   node -e "fetch(process.env.AUTH_KEYCLOAK_ISSUER).then(r => console.log(r.status))"
 ```
 
+## Tema de login do Keycloak (VPS)
+
+As telas do Keycloak usam o tema `usp-iconomy`, construído no repositório
+`usp-iconomy/front` (`keycloak-theme/`). O workflow do front publica o jar na
+release `keycloak-theme`; na VPS ele fica em `keycloak/providers/` (fora do
+git), montado em `/opt/keycloak/providers` pelo `compose.vps.yml`.
+
+```sh
+deploy/keycloak/install-theme.sh             # baixa a release, confere o sha256
+deploy/keycloak/install-theme.sh tema.jar    # ou instala um jar local
+```
+
+O script só recria o `keycloak` quando o jar muda, espera o healthcheck e, se o
+Keycloak não subir, volta ao jar anterior. Pode rodar a cada deploy. O realm já
+importado precisa do tema escolhido uma vez (`loginTheme=usp-iconomy`, via
+console ou `kcadm.sh`); o `realm-iconomy-realm.json` já traz isso para
+instalações novas.
+
 ## Imagens e segredos
 
 Os Dockerfiles excluem `.env` dos contextos. Chaves e credenciais são passadas

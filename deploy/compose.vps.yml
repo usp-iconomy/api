@@ -104,6 +104,8 @@ services:
       JAVA_OPTS_KC_HEAP: -Xms256m -Xmx512m
     volumes:
       - ./keycloak/realm-iconomy-realm.json:/opt/keycloak/data/import/iconomy-realm.json:ro
+      # Tema de login (jar do usp-iconomy/front); instale com keycloak/install-theme.sh.
+      - ./keycloak/providers:/opt/keycloak/providers:ro
     ports:
       - "127.0.0.1:${AUTH_LOCAL_PORT:-8280}:8080"
     depends_on:
