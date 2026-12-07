@@ -8,7 +8,7 @@ from iconomy.core.errors import ValidationError
 from iconomy.core.middleware.authentication import require_identity
 from iconomy.core.schemas import read_body
 from iconomy.courses.models import SubmissionStatus
-from iconomy.courses.schemas import CreateCourseRequest, ReviewRequest
+from iconomy.courses.schemas import CreateCourseRequest, ReplaceLessonsRequest, ReviewRequest
 from iconomy.courses.service import CourseService
 
 
@@ -109,3 +109,21 @@ class CourseReviewResource:
         body = await read_body(req, ReviewRequest)
         submission = await self._service.review_course(user, _course_uuid(course_id), body)
         resp.media = submission.to_media()
+
+
+class CourseLessonsResource:
+    """PUT /courses/{course_id}/lessons — replace the ordered lesson list."""
+
+    def __init__(self, service: CourseService, accounts: AccountService) -> None:
+        self._service = service
+        self._accounts = accounts
+
+    async def on_put(
+        self, req: falcon.asgi.Request, resp: falcon.asgi.Response, course_id: str
+    ) -> None:
+        identity = require_identity(req)
+        user = await self._accounts.resolve(identity)
+        course_uuid = _course_uuid(course_id)
+        body = await read_body(req, ReplaceLessonsRequest)
+        course = await self._service.replace_lessons(user, course_uuid, body)
+        resp.media = course.to_media()
