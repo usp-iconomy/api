@@ -161,6 +161,28 @@ Referência dos fluxos: [`../../docs/SMOKE_SEPOLIA.md`](../../docs/SMOKE_SEPOLIA
   trocar a tag no `.env` e `up -d` de novo. Migrations só vão para frente — se
   uma precisar voltar, restaure o backup.
 
+## 11. Deploy automático (VPS)
+
+Todo push na `main` roda `.github/workflows/deploy.yml`: testes num runner do
+GitHub e, se passarem, `ssh` na VPS com uma chave que só dispara o deploy.
+
+- **Na VPS**: `~/iconomy/bin/ssh-deploy` (cópia de `deploy/ssh-deploy.sh`) é o
+  forced command da chave no `~/.ssh/authorized_keys`:
+  `restrict,command="/home/tiago/iconomy/bin/ssh-deploy" ssh-ed25519 ...`.
+  Ele só aceita um SHA e chama `~/iconomy/bin/auto-deploy.sh`, que se
+  atualiza sozinho a partir do commit implantado. O `ssh-deploy` não: se mudar
+  no repo, copie-o à mão.
+- **O que o deploy faz**: lock (`~/iconomy/deploy.lock`), reset do checkout
+  para o SHA (só commits da `main`; aborta se houver arquivo versionado
+  alterado na VPS), build de `usp-iconomy-api:<sha7>`, troca do `IMAGE_TAG`,
+  `up -d` (migrate antes de api/worker), espera api e worker `healthy` e
+  confere `https://$API_HOST/health/live`. Se falhar, volta o checkout e o
+  `IMAGE_TAG` anteriores. Log em `~/iconomy/deploy.log`.
+- **Secrets do repo**: `DEPLOY_SSH_KEY`, `DEPLOY_HOST`, `DEPLOY_USER`,
+  `DEPLOY_KNOWN_HOSTS`. Para revogar, apague a linha
+  `usp-iconomy-gha-deploy` do `authorized_keys`.
+- Mudanças no nginx do host não entram no deploy automático (precisam de sudo).
+
 ---
 
 ## Critério de aceite do Bloco 7
