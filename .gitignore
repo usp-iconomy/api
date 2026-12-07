@@ -9,3 +9,4 @@ __pycache__/
 dist/
 
 infrastructure/keycloak/realm-export.json
+deploy/nginx/out/

@@ -44,7 +44,7 @@ DNS já resolvendo, senão o handshake ACME falha.
 |---|---|
 | **Owner dos contratos** | A chave nova `0xd6e7…` foi gerada por você no seu terminal e **nunca** passou por chat — pode reusar. Confirme com `cast wallet address --private-key <ela>`. |
 | **Relayer** | A antiga (`0x1510…`) **circulou em chat**. Rotacione antes do piloto: gere, financie e troque. Passo a passo em [`../../docs/ROTACAO_OWNER.md`](../../docs/ROTACAO_OWNER.md), seção "A chave do relayer". |
-| **`PEACECOIN_KEY_ENCRYPTION_KEY`** | Gere uma **nova** para o banco de produção (que começa vazio): `openssl rand -hex 32`. Sem ela a aplicação **se recusa a subir** (trava do Bloco 4.2); perdê-la torna as carteiras dos testadores irrecuperáveis. Guarde cópia em dois lugares fora da VM. |
+| **`PEACECOIN_KEY_ENCRYPTION_KEY`** | Gere uma **nova** para o banco de produção (que começa vazio). É uma chave Fernet, não hex: `docker run --rm usp-iconomy-api:local python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Sem ela a aplicação **se recusa a subir** (trava do Bloco 4.2); perdê-la torna as carteiras dos testadores irrecuperáveis. Guarde cópia em dois lugares fora da VM. |
 | **`AUTH_SECRET`** (Auth.js) | `openssl rand -base64 32`. |
 
 Use um RPC **dedicado** (chave de provedor), não o público — o piloto depende
