@@ -8,8 +8,8 @@ import uuid
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, Text, func
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, Text, func, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -84,6 +84,12 @@ class Course(Base):
     )
     # Filled once `createDistributionCode` confirms on-chain (Tipo 3).
     distribution_code_id: Mapped[int | None] = mapped_column(Integer, default=None)
+
+    # Ordered `{id, title, youtube_id}`. The videos live on YouTube; the catalogue
+    # only reveals this list to members enrolled in the course.
+    lessons: Mapped[list[dict[str, str]]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
 
     issues_sbt: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     in_person: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")

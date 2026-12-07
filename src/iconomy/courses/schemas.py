@@ -52,6 +52,14 @@ class CreateCourseRequest(Schema):
         return value
 
 
+class LessonResponse(Schema):
+    """Matches `Lesson` in domain.ts."""
+
+    id: str
+    title: str
+    youtube_id: str
+
+
 class CourseResponse(Schema):
     """Matches `Course` in domain.ts, plus `minCirculation` so the catalogue
     can tell the member how far they are from the Tipo 2 threshold."""
@@ -71,6 +79,9 @@ class CourseResponse(Schema):
     # so the gate is visible before they try to enrol.
     prerequisite_course_id: uuid.UUID | None = None
     prerequisite_title: str | None = None
+
+    # Empty for members who are not enrolled, so a gated course does not leak.
+    lessons: list[LessonResponse] = Field(default_factory=list)
 
 
 class CourseCatalogResponse(Schema):
