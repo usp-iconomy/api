@@ -35,10 +35,8 @@ from iconomy.courses.schemas import (
     MyCourseResponse,
     ReviewRequest,
 )
-from iconomy.distribution_codes.codes import generate_plain_code, hash_code
-from iconomy.distribution_codes.models import DistributionCode
+from iconomy.distribution_codes.issuance import queue_code
 from iconomy.enrollments.repository import EnrollmentRepository
-from iconomy.indexer.models import OnchainIntent, OnchainIntentKind, OnchainIntentStatus
 
 logger = get_logger(__name__)
 
@@ -204,51 +202,21 @@ class CourseService:
     async def _queue_distribution_code(
         self, session: AsyncSession, course: Course, creator: User
     ) -> None:
-        """Publishing a Tipo 3 course mints its scholarship code on-chain.
-
-        The code is generated here so the plain text exists somewhere — the
-        contract only ever stores its keccak hash. It stays `pending` and
-        unredeemable until the indexer sees `DistributionCodeCreated`.
-        """
-        plain_code = generate_plain_code()
+        """Publishing a Tipo 3 course mints its scholarship code on-chain."""
         valid_from = datetime.now(UTC)
-        valid_until = valid_from + timedelta(days=self._settings.distribution_code_validity_days)
-        tokens_wei = self._settings.distribution_code_tokens * 10**18
-
-        intent_id = uuid.uuid4()
-        session.add(
-            OnchainIntent(
-                id=intent_id,
-                kind=OnchainIntentKind.CREATE_DISTRIBUTION_CODE,
-                idempotency_key=str(intent_id),
-                status=OnchainIntentStatus.PENDING,
-                payload={
-                    "code_hash": hash_code(plain_code),
-                    "tokens_per_redeem": str(tokens_wei),
-                    "max_redeems": self._settings.distribution_code_max_redeems,
-                    "valid_from": int(valid_from.timestamp()),
-                    "valid_until": int(valid_until.timestamp()),
-                    "course_id": str(course.id),
-                },
-            )
+        code = await queue_code(
+            session,
+            creator_id=creator.id,
+            course_id=str(course.id),
+            name=None,
+            tokens=self._settings.distribution_code_tokens,
+            max_redeems=self._settings.distribution_code_max_redeems,
+            valid_from=valid_from,
+            valid_until=valid_from + timedelta(days=self._settings.distribution_code_validity_days),
         )
-        # The code row carries an FK to the intent, so the intent has to exist
-        # before it is inserted.
-        await session.flush()
-        session.add(
-            DistributionCode(
-                code_hash=hash_code(plain_code),
-                plain_code=plain_code,
-                course_id=str(course.id),
-                tokens_per_redeem=tokens_wei,
-                max_redeems=self._settings.distribution_code_max_redeems,
-                valid_from=valid_from,
-                valid_until=valid_until,
-                created_by=creator.id,
-                intent_id=intent_id,
-            )
+        logger.info(
+            "distribution_code_queued", course_id=str(course.id), intent_id=str(code.intent_id)
         )
-        logger.info("distribution_code_queued", course_id=str(course.id), intent_id=str(intent_id))
 
     # ── Reads ──
 

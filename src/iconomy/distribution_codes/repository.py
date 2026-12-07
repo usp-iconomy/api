@@ -1,5 +1,6 @@
 """Distribution code lookups."""
 
+import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import select
@@ -24,6 +25,14 @@ class DistributionCodeRepository:
             DistributionCode.onchain_code_id == onchain_code_id
         )
         return (await self._session.execute(statement)).scalar_one_or_none()
+
+    async def get_by_intent_id(self, intent_id: uuid.UUID) -> DistributionCode | None:
+        statement = select(DistributionCode).where(DistributionCode.intent_id == intent_id)
+        return (await self._session.execute(statement)).scalar_one_or_none()
+
+    async def list_newest_first(self) -> list[DistributionCode]:
+        statement = select(DistributionCode).order_by(DistributionCode.created_at.desc())
+        return list((await self._session.execute(statement)).scalars())
 
     async def pending_for_course(self, course_id: str) -> DistributionCode | None:
         """The code whose `createDistributionCode` has not been indexed yet."""

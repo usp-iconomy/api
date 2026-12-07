@@ -401,8 +401,6 @@ class ChainIndexer:
     ) -> None:
         """Activate the pending distribution code row."""
         codes = DistributionCodeRepository(session)
-        # The intent payload carries the course_id; we find the code by matching
-        # the pending one for the course whose intent was just confirmed.
         intent = await _get_submitted_intent_by_tx(session, event.tx_hash)
         if intent is None:
             logger.warning(
@@ -412,11 +410,12 @@ class ChainIndexer:
             )
             return
 
-        course_id: str | None = intent.payload.get("course_id")
-        if not course_id:
-            return
-
-        code = await codes.pending_for_course(course_id)
+        # The intent is the exact link: matching by course breaks for codes
+        # without a course and for two pending codes on the same course.
+        code = await codes.get_by_intent_id(intent.id)
+        course_id: str | None = intent.payload.get("course_id") or None
+        if code is None and course_id:
+            code = await codes.pending_for_course(course_id)
         if code is None:
             logger.warning(
                 "distribution_code_created_no_pending_row",
