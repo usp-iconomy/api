@@ -53,6 +53,13 @@ if [[ -z ${AUTO_DEPLOY_REEXEC:-} ]]; then
   rm -f "$candidate"
 fi
 
+deployed=$(git rev-parse HEAD)
+if [[ $sha != "$deployed" ]] && git merge-base --is-ancestor "$sha" "$deployed"; then
+  # Run antigo que saiu da fila depois de um deploy mais novo: não volta versão.
+  log "${sha:0:7} é anterior ao implantado (${deployed:0:7}); nada a fazer"
+  exit 0
+fi
+
 dirty=$(git status --porcelain --untracked-files=no)
 if [[ -n $dirty ]]; then
   log "arquivos versionados alterados na VPS; o reset os apagaria. Abortando:"
