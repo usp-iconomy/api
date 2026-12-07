@@ -39,6 +39,7 @@ class DistributionCode(Base):
     onchain_code_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
     code_hash: Mapped[str] = mapped_column(String(66), unique=True)
     plain_code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    name: Mapped[str | None] = mapped_column(String(120), default=None)
     # String rather than FK: matches the on-chain `courseId`, which is free-form.
     course_id: Mapped[str | None] = mapped_column(String(80), default=None, index=True)
     tokens_per_redeem: Mapped[int] = mapped_column(Numeric(precision=UINT256_DIGITS, scale=0))
