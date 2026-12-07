@@ -13,6 +13,12 @@ from iconomy.accounts.resources import (
 )
 from iconomy.accounts.service import AccountService
 from iconomy.achievements.resources import AchievementsResource
+from iconomy.admin.resources import (
+    CommunityAnalysisResource,
+    ManagedUserRoleResource,
+    ManagedUsersResource,
+)
+from iconomy.admin.service import AdminService
 from iconomy.api.health import LivenessResource, ReadinessResource
 from iconomy.circulation.resources import (
     CirculationFeedResource,
@@ -110,6 +116,7 @@ def create_app(
     circulation = CirculationService(database, peacecoin, KeywordSentimentClassifier())
     courses = CourseService(database, settings)
     enrollments = EnrollmentService(database, peacecoin)
+    admin = AdminService(database, peacecoin)
 
     app = falcon.asgi.App(
         middleware=[
@@ -145,5 +152,8 @@ def create_app(
     app.add_route("/courses/{course_id}/review", CourseReviewResource(courses, accounts))
     app.add_route("/courses/{course_id}/enroll", EnrollResource(enrollments, accounts))
     app.add_route("/achievements", AchievementsResource(database, accounts))
+    app.add_route("/admin/community", CommunityAnalysisResource(admin, accounts))
+    app.add_route("/admin/users", ManagedUsersResource(admin, accounts))
+    app.add_route("/admin/users/{user_id}/role", ManagedUserRoleResource(admin, accounts))
 
     return app
