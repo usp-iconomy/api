@@ -37,13 +37,14 @@ docker compose --env-file api/deploy/.env -f api/deploy/compose.prod.yml exec fr
 ## Tema de login do Keycloak (VPS)
 
 As telas do Keycloak usam o tema `usp-iconomy`, construído no repositório
-`usp-iconomy/front` (`keycloak-theme/`). O workflow do front publica o jar na
-release `keycloak-theme`; na VPS ele fica em `keycloak/providers/` (fora do
-git), montado em `/opt/keycloak/providers` pelo `compose.vps.yml`.
+`viniciomendesr/usp-iconomy-front` (`keycloak-theme/`). O workflow do front
+guarda o jar como artifact do run; como o repositório é privado, a VPS não o
+baixa sozinha. Na VPS o jar fica em `keycloak/providers/` (fora do git),
+montado em `/opt/keycloak/providers` pelo `compose.vps.yml`.
 
 ```sh
-deploy/keycloak/install-theme.sh             # baixa a release, confere o sha256
-deploy/keycloak/install-theme.sh tema.jar    # ou instala um jar local
+gh run download -R viniciomendesr/usp-iconomy-front -n usp-iconomy-theme   # na sua máquina
+scp usp-iconomy-theme.jar vps:/tmp/ && ssh vps '~/iconomy/api/deploy/keycloak/install-theme.sh /tmp/usp-iconomy-theme.jar'
 ```
 
 O script só recria o `keycloak` quando o jar muda, espera o healthcheck e, se o
