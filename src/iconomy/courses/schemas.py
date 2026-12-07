@@ -8,14 +8,57 @@ from datetime import datetime
 from pydantic import Field, field_validator
 
 from iconomy.core.schemas import Schema
+from iconomy.courses.lessons import parse_youtube_id
 from iconomy.courses.models import AccessType, CourseStatus, ReviewDecision, SubmissionStatus
 
 MIN_TITLE_LENGTH = 3
 MIN_REVIEW_NOTE_LENGTH = 10
+MAX_TITLE_LENGTH = 200
+MAX_LESSONS = 50
 
 # Which decisions must justify themselves. Approving needs no note; sending a
 # course back or rejecting it does, because the teacher has to act on it.
 DECISIONS_REQUIRING_NOTE = frozenset({ReviewDecision.REQUEST_CHANGES, ReviewDecision.REJECT})
+
+
+class LessonRequest(Schema):
+    """`youtubeUrl` takes a YouTube link or a bare video id; only the id is kept.
+    `id` names a lesson the course already has, so it keeps its identity."""
+
+    id: str | None = None
+    title: str = Field(max_length=MAX_TITLE_LENGTH)
+    youtube_url: str
+
+    @field_validator("title")
+    @classmethod
+    def _title_long_enough(cls, value: str) -> str:
+        if len(value) < MIN_TITLE_LENGTH:
+            raise ValueError(f"must have at least {MIN_TITLE_LENGTH} characters")
+        return value
+
+    @field_validator("youtube_url")
+    @classmethod
+    def _to_video_id(cls, value: str) -> str:
+        video_id = parse_youtube_id(value)
+        if video_id is None:
+            raise ValueError("must be a YouTube link or an 11-character video id")
+        return video_id
+
+    @property
+    def youtube_id(self) -> str:
+        return self.youtube_url
+
+
+class ReplaceLessonsRequest(Schema):
+    lessons: list[LessonRequest] = Field(max_length=MAX_LESSONS)
+
+    @field_validator("lessons")
+    @classmethod
+    def _distinct_ids(cls, value: list[LessonRequest]) -> list[LessonRequest]:
+        ids = [lesson.id for lesson in value if lesson.id is not None]
+        if len(set(ids)) != len(ids):
+            raise ValueError("lesson ids must not repeat")
+        return value
 
 
 class CreateCourseRequest(Schema):
@@ -35,6 +78,8 @@ class CreateCourseRequest(Schema):
     min_attendance_pct: int | None = Field(default=None, ge=0, le=100)
     required_activities: int | None = Field(default=None, ge=0)
     min_token_sends: int | None = Field(default=None, ge=0)
+
+    lessons: list[LessonRequest] = Field(default_factory=list, max_length=MAX_LESSONS)
 
     @field_validator("title", "description")
     @classmethod

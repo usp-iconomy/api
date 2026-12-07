@@ -12,6 +12,7 @@ from iconomy.config import Settings
 from iconomy.core.db import Database
 from iconomy.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from iconomy.core.logging import get_logger
+from iconomy.courses.lessons import UnknownLessonError, merge_lessons
 from iconomy.courses.models import (
     AccessType,
     CompletionCriteria,
@@ -31,8 +32,10 @@ from iconomy.courses.schemas import (
     CourseReviewEventResponse,
     CourseSubmissionResponse,
     CreateCourseRequest,
+    LessonRequest,
     LessonResponse,
     MyCourseResponse,
+    ReplaceLessonsRequest,
     ReviewRequest,
 )
 from iconomy.distribution_codes.issuance import queue_code
@@ -83,6 +86,7 @@ class CourseService:
                     prerequisite_course_id=request.prerequisite_course_id,
                     issues_sbt=request.issues_sbt,
                     in_person=request.in_person,
+                    lessons=_merge(course_lessons=[], incoming=request.lessons),
                     status=CourseStatus.DRAFT,
                 )
             )
@@ -97,7 +101,52 @@ class CourseService:
                 )
             logger.info("course_created", course_id=str(course.id), author=str(author.id))
             # Fresh course: nobody is enrolled yet.
-            return _to_course_response(course, author.name, participants=0)
+            return _to_course_response(course, author.name, participants=0, show_lessons=True)
+
+    # ── Lessons ──
+
+    async def replace_lessons(
+        self, editor: User, course_id: uuid.UUID, request: ReplaceLessonsRequest
+    ) -> MyCourseResponse:
+        """Lessons are content, not access or economic rules, so editing them
+        never sends the course back to review: a published course stays
+        published, and a pending one is reviewed with the latest list."""
+        async with self._database.session() as session:
+            courses = CourseRepository(session)
+            course = await courses.get(course_id)
+            if course is None:
+                raise NotFoundError("Course not found.")
+            if course.instructor_id != editor.id and editor.role != UserRole.ADMIN:
+                raise ForbiddenError("Only the course's instructor can edit its lessons.")
+
+            course.lessons = _merge(course_lessons=course.lessons, incoming=request.lessons)
+            logger.info(
+                "course_lessons_replaced",
+                course_id=str(course.id),
+                editor=str(editor.id),
+                lessons=len(course.lessons),
+                status=course.status.value,
+            )
+
+            participants = await EnrollmentRepository(session).count_participants_by_course(
+                [course.id]
+            )
+            prerequisite_titles = await courses.titles_for(
+                [course.prerequisite_course_id] if course.prerequisite_course_id else []
+            )
+            return MyCourseResponse(
+                course=_to_course_response(
+                    course,
+                    await courses.instructor_name(course),
+                    participants.get(course.id, 0),
+                    prerequisite_titles.get(course.prerequisite_course_id)
+                    if course.prerequisite_course_id
+                    else None,
+                    show_lessons=True,
+                ),
+                status=CourseStatus(course.status),
+                last_note=await courses.last_review_note(course.id),
+            )
 
     async def _validate_access_fields(
         self, courses: CourseRepository, request: CreateCourseRequest
@@ -328,6 +377,17 @@ class CourseService:
             status=submission.status,
             history=history,
         )
+
+
+def _merge(
+    *, course_lessons: list[dict[str, str]], incoming: list[LessonRequest]
+) -> list[dict[str, str]]:
+    try:
+        return merge_lessons(course_lessons, incoming)
+    except UnknownLessonError as exc:
+        raise ValidationError(
+            "A lesson id does not belong to this course.", lesson_id=exc.lesson_id
+        ) from exc
 
 
 async def _user_name(session: AsyncSession, user_id: uuid.UUID) -> str:

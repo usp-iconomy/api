@@ -45,6 +45,7 @@ from iconomy.core.preflight import check_startup_config
 from iconomy.core.security.jwks import KeySource, RemoteKeySource
 from iconomy.core.security.tokens import TokenVerifier
 from iconomy.courses.resources import (
+    CourseLessonsResource,
     CourseReviewResource,
     CoursesResource,
     CourseSubmissionsResource,
@@ -156,6 +157,7 @@ def create_app(
     app.add_route("/courses/submissions", CourseSubmissionsResource(courses, accounts))
     app.add_route("/courses/{course_id}/submit", CourseSubmitResource(courses, accounts))
     app.add_route("/courses/{course_id}/review", CourseReviewResource(courses, accounts))
+    app.add_route("/courses/{course_id}/lessons", CourseLessonsResource(courses, accounts))
     app.add_route("/courses/{course_id}/enroll", EnrollResource(enrollments, accounts))
     app.add_route("/achievements", AchievementsResource(database, accounts))
     app.add_route("/admin/community", CommunityAnalysisResource(admin, accounts))
