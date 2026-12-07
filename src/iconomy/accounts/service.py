@@ -1,3 +1,4 @@
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from iconomy.accounts.grant_service import queue_grant
@@ -13,6 +14,10 @@ logger = get_logger(__name__)
 
 # Shown to the member in their statement, so it is written for them.
 WELCOME_GRANT_REASON = "pontos de boas-vindas"
+
+
+class _ProvisioningRace(Exception):
+    """Another request inserted the same member between our read and our insert."""
 
 
 class AccountService:
@@ -46,6 +51,16 @@ class AccountService:
         arrive through a federated provider — the USP single sign-on, one day —
         need no separate registration step.
         """
+        try:
+            return await self._resolve(identity)
+        except _ProvisioningRace:
+            # The front fires several requests on the first sign-in. Postgres
+            # only reports the clash once the winner has committed, so a fresh
+            # session sees its row; a different subject still gets the conflict.
+            logger.info("member_provisioning_raced", subject=identity.subject)
+            return await self._resolve(identity)
+
+    async def _resolve(self, identity: Identity) -> User:
         async with self._database.session() as session:
             users = UserRepository(session)
 
@@ -78,6 +93,9 @@ class AccountService:
 
     async def _provision(self, users: UserRepository, identity: Identity) -> User:
         clash = await users.get_by_email(identity.email)
+        if clash is not None and clash.external_subject == identity.subject:
+            # Committed by a parallel request after our read by subject.
+            raise _ProvisioningRace
         if clash is not None:
             logger.warning(
                 "email_belongs_to_another_subject",
@@ -86,14 +104,17 @@ class AccountService:
             )
             raise ConflictError("This e-mail already belongs to another account.")
 
-        user = await users.add(
-            User(
-                external_subject=identity.subject,
-                email=identity.email,
-                name=identity.name,
-                is_institutional=self._is_institutional(identity.email),
+        try:
+            user = await users.add(
+                User(
+                    external_subject=identity.subject,
+                    email=identity.email,
+                    name=identity.name,
+                    is_institutional=self._is_institutional(identity.email),
+                )
             )
-        )
+        except IntegrityError as exc:
+            raise _ProvisioningRace from exc
         await self._ensure_wallet(user)
         logger.info(
             "member_provisioned",
