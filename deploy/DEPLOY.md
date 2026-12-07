@@ -121,6 +121,18 @@ docker compose --env-file api/deploy/.env -f api/deploy/compose.prod.yml \
   exec api python -m iconomy.ops.member promote --email SEU_EMAIL --role admin
 ```
 
+### Cursos de demonstração com aulas
+
+Para a apresentação, publique 3 cursos com 3 aulas do YouTube cada. O instrutor é um
+membro que já entrou ao menos uma vez (pode ser a sua conta). Rodar de novo não duplica.
+
+```sh
+docker compose --env-file api/deploy/.env -f api/deploy/compose.prod.yml \
+  exec api python -m iconomy.ops.courses seed-demo --instructor-email SEU_EMAIL
+```
+
+As aulas só aparecem para quem se matriculou no curso.
+
 ## 9. Smoke de produção
 
 Com duas contas de teste (coloque os dois e-mails na
