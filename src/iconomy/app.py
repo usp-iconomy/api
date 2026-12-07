@@ -60,6 +60,8 @@ from iconomy.distribution_codes.resources import (
 from iconomy.distribution_codes.service import DistributionCodeService
 from iconomy.enrollments.resources import EnrollResource
 from iconomy.enrollments.service import EnrollmentService
+from iconomy.impact.resources import ImpactResource
+from iconomy.impact.service import ImpactService
 from iconomy.peacecoin import PeaceCoinAdapter, SignerService, build_adapter, build_signer
 from iconomy.wallet.resources import CurrentWalletResource
 from iconomy.wallet.service import WalletService
@@ -124,6 +126,7 @@ def create_app(
     enrollments = EnrollmentService(database, peacecoin)
     admin = AdminService(database, peacecoin)
     distribution_codes = DistributionCodeService(database)
+    impact = ImpactService(database)
 
     app = falcon.asgi.App(
         middleware=[
@@ -160,6 +163,7 @@ def create_app(
     app.add_route("/courses/{course_id}/lessons", CourseLessonsResource(courses, accounts))
     app.add_route("/courses/{course_id}/enroll", EnrollResource(enrollments, accounts))
     app.add_route("/achievements", AchievementsResource(database, accounts))
+    app.add_route("/impact", ImpactResource(impact, accounts))
     app.add_route("/admin/community", CommunityAnalysisResource(admin, accounts))
     app.add_route("/admin/users", ManagedUsersResource(admin, accounts))
     app.add_route(
